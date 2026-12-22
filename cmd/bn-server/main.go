@@ -196,8 +196,11 @@ func serve(st *server.Store, addr, cert, key string, plain, own bool, keep time.
 	return err
 }
 
+// ensureCert crée le certificat auto-signé s'il manque. Un fichier vide, laissé
+// par une coupure de courant, compte comme manquant ; un fichier abîmé autrement
+// reste en place, car les agents connaissent peut-être son empreinte.
 func ensureCert(cert, key string) error {
-	if _, err := os.Stat(cert); err == nil {
+	if filled(cert) && filled(key) {
 		return nil
 	}
 	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -216,10 +219,37 @@ func ensureCert(cert, key string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
+	if err := writeSynced(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: kb}), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+	return writeSynced(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
+}
+
+func filled(f string) bool {
+	st, err := os.Stat(f)
+	return err == nil && st.Size() > 0
+}
+
+// writeSynced écrit f en entier ou pas du tout, même si la machine s'éteint.
+func writeSynced(f string, b []byte, mode os.FileMode) error {
+	t, err := os.OpenFile(f+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, err = t.Write(b)
+	if err = errors.Join(err, t.Sync(), t.Close()); err != nil {
+		os.Remove(t.Name())
+		return err
+	}
+	if err := os.Rename(t.Name(), f); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(f))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func fingerprint(cert string) (string, error) {
