@@ -135,6 +135,8 @@ function header(from, to) {
       h('button', { onclick: async () => { await fetch('/api/logout', { method: 'POST' }); login(); } }, 'Quitter')));
 }
 
+// Version du serveur qui a fourni cette page, connue à la première réponse.
+let version;
 async function render(auto) {
   clearTimeout(timer);
   ctl?.abort();
@@ -143,6 +145,8 @@ async function render(auto) {
   tip();
   try {
     const x = await api('hosts', {}, signal);
+    // Le serveur a été mis à jour : un onglet resté ouvert garderait l'ancienne interface.
+    if ((version ??= x.version) !== x.version) return location.reload();
     hosts = x.hosts; ai = x.ai || ''; skewNow = x.now - Date.now();
     const [from, to] = win();
     const view = { machine: machineView, recherche: searchView, sigma: sigmaView }[st.view] || mapView;
