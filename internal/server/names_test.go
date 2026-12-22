@@ -24,7 +24,7 @@ func (f *fakeDNS) LookupAddr(_ context.Context, addr string) ([]string, error) {
 	f.asked = append(f.asked, addr)
 	f.mu.Unlock()
 	if f.down {
-		return nil, errors.New("délai dépassé")
+		return nil, errors.New("timed out")
 	}
 	if n := f.ptr[addr]; n != "" {
 		return []string{n}, nil
@@ -55,7 +55,7 @@ func TestNames(t *testing.T) {
 		t.Helper()
 		d.asked = nil
 		if n, err := s.resolveSome(ctx, d); err != nil || n != want {
-			t.Fatalf("%d adresses cherchées %v, %d attendues ; %v", n, d.asked, want, err)
+			t.Fatalf("%d addresses looked up %v, want %d; %v", n, d.asked, want, err)
 		}
 	}
 	later := func() {
@@ -65,10 +65,10 @@ func TestNames(t *testing.T) {
 		}
 	}
 	down := &fakeDNS{down: true}
-	up := &fakeDNS{ptr: map[string]string{good: "web.example.org.", liar: "www.banque.example."},
-		a: map[string]string{"web.example.org.": good, "www.banque.example.": "192.0.2.80"}}
-	step(down, 3) // panne : ni l'adresse suivie, ni les adresses locales
-	step(up, 0)   // pas de nouvel essai tout de suite
+	up := &fakeDNS{ptr: map[string]string{good: "web.example.org.", liar: "www.bank.example."},
+		a: map[string]string{"web.example.org.": good, "www.bank.example.": "192.0.2.80"}}
+	step(down, 3) // failure: neither the monitored address nor the local ones
+	step(up, 0)   // no immediate retry
 	later()
 	step(up, 3)
 	step(up, 0)
@@ -83,17 +83,17 @@ func TestNames(t *testing.T) {
 		got[c.RAddr] = c.Name
 	}
 	if n := got[good]; n == nil || *n != (Name{"web.example.org", true}) {
-		t.Errorf("nom confirmé : %+v", n)
+		t.Errorf("confirmed name: %+v", n)
 	}
-	if n := got[liar]; n == nil || *n != (Name{"www.banque.example", false}) {
-		t.Errorf("nom qui ne ramène pas à l'adresse : %+v", n)
+	if n := got[liar]; n == nil || *n != (Name{"www.bank.example", false}) {
+		t.Errorf("name that does not resolve back to the address: %+v", n)
 	}
 	if got[none] != nil || got[tracked] != nil {
-		t.Errorf("noms inattendus : %v %v", got[none], got[tracked])
+		t.Errorf("unexpected names: %v %v", got[none], got[tracked])
 	}
 	f.Q = "EXAMPLE.org"
 	if n, l, err := s.Conns(ctx, f); err != nil || n != 1 || l[0].RAddr != good {
-		t.Errorf("recherche par nom : %d %v %v", n, l, err)
+		t.Errorf("search by name: %d %v %v", n, l, err)
 	}
 	g, err := s.Graph(ctx, t0, t0+60000)
 	if err != nil {
@@ -101,17 +101,17 @@ func TestNames(t *testing.T) {
 	}
 	for _, e := range g {
 		if n := e.DstName; (n != nil) != (e.DstIP == good || e.DstIP == liar) {
-			t.Errorf("%s : %+v", e.DstIP, n)
+			t.Errorf("%s: %+v", e.DstIP, n)
 		}
 	}
 
 	later()
-	step(up, 0) // plus revues depuis : on ne redemande rien
+	step(up, 0) // not seen again since: nothing is asked again
 	b.ID = "2"
 	ingest(t, s, 1, b)
 	step(down, 3)
 	if _, l, _ := s.Conns(ctx, f); len(l) != 1 || l[0].Name == nil {
-		t.Error("une panne a effacé un nom connu")
+		t.Error("a failure erased a known name")
 	}
 
 	if err := s.RemoveHost("a"); err != nil {
@@ -119,11 +119,11 @@ func TestNames(t *testing.T) {
 	}
 	var n int
 	if s.r.QueryRow(`SELECT count(*) FROM names`).Scan(&n); n != 0 {
-		t.Errorf("%d adresses restent après la machine qui les a vues", n)
+		t.Errorf("%d addresses remain after the machine that saw them", n)
 	}
 }
 
-// Les adresses reçues avant la mise à jour du serveur sont reprises, une fois.
+// Addresses received before the server upgrade are picked up, once.
 func TestNamesOfOlderData(t *testing.T) {
 	s, _ := newStore(t, "a")
 	b := batch("1", "ma")
@@ -138,7 +138,7 @@ func TestNamesOfOlderData(t *testing.T) {
 			t.Fatal(err)
 		}
 		if n := count(); n != want {
-			t.Errorf("%d adresses reprises, %d attendues", n, want)
+			t.Errorf("%d addresses picked up, want %d", n, want)
 		}
 	}
 }

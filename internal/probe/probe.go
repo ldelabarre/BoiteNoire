@@ -1,4 +1,4 @@
-// Package probe charge les sondes eBPF et traduit leurs événements.
+// Package probe loads the eBPF probes and decodes their events.
 package probe
 
 import (
@@ -35,7 +35,7 @@ const (
 type Proc struct {
 	Kind          Kind
 	PID, PPID     uint32
-	TS            uint64 // ns depuis le démarrage de la machine
+	TS            uint64 // ns since the machine booted
 	Start, PStart uint64
 	UID, LoginUID uint32
 	ExitCode      int32
@@ -57,7 +57,7 @@ type Conn struct {
 	Inbound      bool
 	Laddr, Raddr netip.AddrPort
 	Comm         string
-	Inode        uint64 // connexions préexistantes seulement
+	Inode        uint64 // pre-existing connections only
 }
 
 type Bytes struct{ SK, Start, Tx, Rx uint64 }
@@ -72,7 +72,7 @@ type UDP struct {
 	Comm         string
 }
 
-// FileOp est ce qu'un programme a fait d'un fichier.
+// FileOp is what a program did with a file.
 type FileOp uint32
 
 const (
@@ -88,16 +88,16 @@ type File struct {
 	PID, UID  uint32
 	TS, Start uint64
 	Comm      string
-	Path      string // un « … » en tête : trop long, il manque le début
-	Old       string // ancien nom, ou cible d'un lien
+	Path      string // a leading "…": too long, the beginning is missing
+	Old       string // old name, or link target
 }
 
-// Files règle la collecte des accès aux fichiers.
+// Files controls the collection of file accesses.
 type Files struct {
 	Off      bool
 	AllReads bool
-	// Lectures à signaler : noms de fichiers, et noms de dossiers dont tous
-	// les fichiers comptent. L'appelant vérifie ensuite le chemin entier.
+	// Reads to report: file names, and names of directories whose files all
+	// count. The caller then checks the full path.
 	Names, Dirs []string
 }
 
@@ -105,19 +105,19 @@ type Probe struct {
 	objs   bpfObjects
 	links  []link.Link
 	reader *ringbuf.Reader
-	files  *ringbuf.Reader // nil : pas de collecte des fichiers
+	files  *ringbuf.Reader // nil: no file collection
 	bytes  *link.Iter
 	seed   *link.Iter
-	// Missing nomme les sondes facultatives que ce noyau refuse.
+	// Missing names the optional probes that this kernel rejects.
 	Missing []string
 }
 
 func Open(files Files) (*Probe, error) {
 	if _, err := os.Stat("/sys/kernel/btf/vmlinux"); err != nil {
-		return nil, errors.New("ce noyau n'expose pas BTF (/sys/kernel/btf/vmlinux) : Linux 5.8 ou plus avec CONFIG_DEBUG_INFO_BTF est nécessaire")
+		return nil, errors.New("this kernel does not expose BTF (/sys/kernel/btf/vmlinux): Linux 5.8 or later with CONFIG_DEBUG_INFO_BTF is required")
 	}
 	if err := rlimit.RemoveMemlock(); err != nil {
-		return nil, fmt.Errorf("memlock : %w", err)
+		return nil, fmt.Errorf("memlock: %w", err)
 	}
 	spec, err := loadBpf()
 	if err != nil {
@@ -125,7 +125,7 @@ func Open(files Files) (*Probe, error) {
 	}
 	p := &Probe{}
 
-	// Les sondes facultatives sont chargées à part, avec les mêmes tables.
+	// Optional probes are loaded separately, with the same maps.
 	optional := map[string]*ebpf.ProgramSpec{}
 	for _, n := range []string{"on_accept_old", "on_accept", "on_udp_send", "on_udp6_send", "on_udp_recv", "on_oom", "read_existing",
 		"on_file_open", "on_path_unlink", "on_unlink", "on_path_rename", "on_rename", "on_path_link", "on_link", "on_path_symlink", "on_symlink"} {
@@ -137,7 +137,7 @@ func Open(files Files) (*Probe, error) {
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
-		return nil, fmt.Errorf("chargement des sondes : %w", err)
+		return nil, fmt.Errorf("loading the probes: %w", err)
 	}
 	m := coll.Maps
 	p.objs.bpfMaps = bpfMaps{Events: m["events"], Live: m["live"], Lost: m["lost"], Scratch: m["scratch"], Udp: m["udp"],
@@ -155,12 +155,12 @@ func Open(files Files) (*Probe, error) {
 	for _, n := range []string{"on_state", "on_fork", "on_exec", "on_exit"} {
 		l, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[n]})
 		if err != nil {
-			return nil, fmt.Errorf("sonde %s : %w", n, err)
+			return nil, fmt.Errorf("probe %s: %w", n, err)
 		}
 		p.links = append(p.links, l)
 	}
 	if p.bytes, err = link.AttachIter(link.IterOptions{Program: coll.Programs["read_bytes"], Map: p.objs.Live}); err != nil {
-		return nil, fmt.Errorf("itérateur des connexions : %w", err)
+		return nil, fmt.Errorf("connection iterator: %w", err)
 	}
 
 	load := func(n string) (*ebpf.Program, error) {
@@ -196,10 +196,10 @@ func Open(files Files) (*Probe, error) {
 	}
 	if attach("on_accept_old") != nil {
 		if err := attach("on_accept"); err != nil {
-			p.miss("programme des connexions entrantes", err)
+			p.miss("program of inbound connections", err)
 		}
 	}
-	for _, o := range [][2]string{{"on_udp_send", "échanges UDP émis"}, {"on_udp_recv", "échanges UDP reçus"}, {"on_udp6_send", "échanges UDP IPv6 émis"}, {"on_oom", "processus tués faute de mémoire"}} {
+	for _, o := range [][2]string{{"on_udp_send", "UDP traffic sent"}, {"on_udp_recv", "UDP traffic received"}, {"on_udp6_send", "UDP IPv6 traffic sent"}, {"on_oom", "processes killed for lack of memory"}} {
 		if err := attach(o[0]); err != nil {
 			p.miss(o[1], err)
 		}
@@ -210,7 +210,7 @@ func Open(files Files) (*Probe, error) {
 		prog.Close()
 	}
 	if err != nil {
-		p.miss("connexions ouvertes avant l'agent", err)
+		p.miss("connections opened before the agent", err)
 	}
 	if !files.Off {
 		if err := p.openFiles(files, attach); err != nil {
@@ -225,13 +225,13 @@ func (p *Probe) openFiles(c Files, attach func(string) error) error {
 	for bit, l := range map[uint32][]string{1: c.Names, 2: c.Dirs} {
 		for _, n := range l {
 			var k bpfFileName
-			for i := range min(len(n), len(k.S)-1) { // le noyau coupe de même
+			for i := range min(len(n), len(k.S)-1) { // the kernel truncates the same way
 				k.S[i] = int8(n[i])
 			}
 			var v uint32
 			p.objs.FileNames.Lookup(&k, &v)
 			if err := p.objs.FileNames.Put(&k, v|bit); err != nil {
-				return fmt.Errorf("fichiers surveillés en lecture : %w", err)
+				return fmt.Errorf("files watched for reads: %w", err)
 			}
 		}
 	}
@@ -247,10 +247,10 @@ func (p *Probe) openFiles(c Files, attach func(string) error) error {
 		return err
 	}
 	if err := attach("on_file_open"); err != nil {
-		p.miss("fichiers ouverts", err)
+		p.miss("files opened", err)
 	}
-	for _, o := range [][3]string{{"on_unlink", "on_path_unlink", "fichiers supprimés"}, {"on_rename", "on_path_rename", "fichiers renommés"},
-		{"on_link", "on_path_link", "liens physiques créés"}, {"on_symlink", "on_path_symlink", "liens symboliques créés"}} {
+	for _, o := range [][3]string{{"on_unlink", "on_path_unlink", "files deleted"}, {"on_rename", "on_path_rename", "files renamed"},
+		{"on_link", "on_path_link", "hard links created"}, {"on_symlink", "on_path_symlink", "symbolic links created"}} {
 		if err := errors.Join(attach(o[0]), attach(o[1])); err != nil {
 			p.miss(o[2], err)
 		}
@@ -258,16 +258,16 @@ func (p *Probe) openFiles(c Files, attach func(string) error) error {
 	return nil
 }
 
-// WakeFiles livre à ReadFile ce qui attend : le noyau ne réveille pas l'agent
-// pour chaque accès.
+// WakeFiles delivers pending events to ReadFile: the kernel does not wake the
+// agent up for every access.
 func (p *Probe) WakeFiles() {
 	if p.files != nil {
 		p.files.Flush()
 	}
 }
 
-// ReadFile bloque jusqu'à l'accès suivant à un fichier. Il renvoie
-// ringbuf.ErrFlushed quand WakeFiles a tout livré.
+// ReadFile blocks until the next file access. It returns
+// ringbuf.ErrFlushed when WakeFiles has delivered everything.
 func (p *Probe) ReadFile(rec *ringbuf.Record) (*File, error) {
 	if p.files == nil {
 		return nil, ringbuf.ErrClosed
@@ -278,13 +278,13 @@ func (p *Probe) ReadFile(rec *ringbuf.Record) (*File, error) {
 	b := rec.RawSample
 	const head = unsafe.Offsetof(bpfFileEvent{}.Paths)
 	if len(b) < int(head) {
-		return nil, fmt.Errorf("événement fichier de %d octets", len(b))
+		return nil, fmt.Errorf("file event of %d bytes", len(b))
 	}
 	var e bpfFileEvent
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&e)), head), b)
 	b = b[head:]
 	if int(e.Len1)+int(e.Len2) > len(b) {
-		return nil, errors.New("événement fichier incomplet")
+		return nil, errors.New("incomplete file event")
 	}
 	f := &File{Op: FileOp(e.Op), PID: e.Pid, UID: e.Uid, TS: e.Ts, Start: e.Start, Comm: cstr(e.Comm[:]), Path: joinPath(b[:e.Len1], e.Cut1 != 0)}
 	if e.Len2 > 0 {
@@ -298,7 +298,7 @@ func (p *Probe) ReadFile(rec *ringbuf.Record) (*File, error) {
 	return f, nil
 }
 
-// joinPath remet dans l'ordre les noms que le noyau donne du fichier vers la racine.
+// joinPath puts back in order the names that the kernel gives from the file up to the root.
 func joinPath(b []byte, cut bool) string {
 	parts := bytes.Split(bytes.TrimSuffix(b, []byte{0}), []byte{0})
 	slices.Reverse(parts)
@@ -310,7 +310,7 @@ func joinPath(b []byte, cut bool) string {
 }
 
 func (p *Probe) miss(what string, err error) {
-	log.Printf("sonde facultative refusée par le noyau, %s : %v", what, err)
+	log.Printf("optional probe rejected by the kernel, %s: %v", what, err)
 	p.Missing = append(p.Missing, what)
 }
 
@@ -338,18 +338,18 @@ func (p *Probe) Close() {
 	}
 }
 
-// Read bloque jusqu'à l'événement suivant : un *Proc ou un *Conn.
+// Read blocks until the next event: a *Proc or a *Conn.
 func (p *Probe) Read(rec *ringbuf.Record) (any, error) {
 	if err := p.reader.ReadInto(rec); err != nil {
 		return nil, err
 	}
 	b := rec.RawSample
 	if len(b) < 8 {
-		return nil, fmt.Errorf("événement de %d octets", len(b))
+		return nil, fmt.Errorf("event of %d bytes", len(b))
 	}
 	if k := Kind(binary.NativeEndian.Uint32(b)); k >= TCPOpen {
 		if len(b) < int(unsafe.Sizeof(bpfConnEvent{})) {
-			return nil, fmt.Errorf("événement réseau de %d octets", len(b))
+			return nil, fmt.Errorf("network event of %d bytes", len(b))
 		}
 		e := (*bpfConnEvent)(unsafe.Pointer(&b[0]))
 		c := conn(&e.C)
@@ -358,7 +358,7 @@ func (p *Probe) Read(rec *ringbuf.Record) (any, error) {
 	}
 	var e bpfProcEvent
 	if len(b) < int(unsafe.Offsetof(e.File)) {
-		return nil, fmt.Errorf("événement processus de %d octets", len(b))
+		return nil, fmt.Errorf("process event of %d bytes", len(b))
 	}
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&e)), unsafe.Sizeof(e)), b)
 	r := &Proc{Kind: Kind(e.Kind), PID: e.Pid, PPID: e.Ppid, TS: e.Ts, Start: e.Start, PStart: e.Pstart,
@@ -376,13 +376,13 @@ func (p *Probe) Read(rec *ringbuf.Record) (any, error) {
 	return r, nil
 }
 
-// Bytes lit les compteurs de toutes les connexions TCP ouvertes.
+// Bytes reads the counters of all open TCP connections.
 func (p *Probe) Bytes() ([]Bytes, error) {
 	return readIter[Bytes](p.bytes)
 }
 
-// Existing inscrit et renvoie les connexions TCP déjà ouvertes dans l'espace
-// réseau du thread appelant.
+// Existing registers and returns the TCP connections already open in the network
+// namespace of the calling thread.
 func (p *Probe) Existing() ([]*Conn, error) {
 	if p.seed == nil {
 		return nil, nil
@@ -416,7 +416,7 @@ func readIter[T any](it *link.Iter) ([]T, error) {
 	return out, nil
 }
 
-// UDP renvoie les échanges UDP en cours et oublie ceux muets depuis idle ns.
+// UDP returns the UDP flows in progress and forgets those idle for idle ns.
 func (p *Probe) UDP(now, idle uint64) (out []UDP, err error) {
 	var k bpfUdpKey
 	var v bpfUdpVal
@@ -439,7 +439,7 @@ func (p *Probe) UDP(now, idle uint64) (out []UDP, err error) {
 	return out, nil
 }
 
-// Lost compte les événements perdus, faute de place, depuis le chargement.
+// Lost counts the events lost, for lack of room, since the probes were loaded.
 func (p *Probe) Lost() (n uint64) {
 	var v []uint64
 	if p.objs.Lost.Lookup(uint32(0), &v) == nil {

@@ -1,4 +1,4 @@
-// bn-server reçoit l'activité des machines et sert l'interface web.
+// bn-server receives the activity of the machines and serves the web interface.
 package main
 
 import (
@@ -31,30 +31,30 @@ import (
 
 var version = "dev"
 
-const usage = `Usage : bn-server [options] COMMANDE
+const usage = `Usage: bn-server [options] COMMAND
 
-  serve                démarre le serveur (par défaut)
-  agent add NOM        inscrit une machine et affiche la configuration de son agent
-  agent token NOM      remplace le jeton d'une machine
-  agent remove NOM     efface une machine et toutes ses données
-  passwd               change le mot de passe de l'interface (lu sur l'entrée standard)
+  serve                start the server (default)
+  agent add NAME       register a machine and print its agent configuration
+  agent token NAME     replace the token of a machine
+  agent remove NAME    delete a machine and all its data
+  passwd               change the web interface password (read from standard input)
 
-Options :
+Options:
 `
 
 func main() {
 	log.SetFlags(0)
-	data := flag.String("data", env("BN_DATA", "/var/lib/boitenoire"), "répertoire des données (BN_DATA)")
-	addr := flag.String("listen", env("BN_LISTEN", ":8443"), "adresse d'écoute (BN_LISTEN)")
-	cert := flag.String("tls-cert", os.Getenv("BN_TLS_CERT"), "certificat PEM ; vide : certificat auto-signé créé au premier démarrage (BN_TLS_CERT)")
-	key := flag.String("tls-key", os.Getenv("BN_TLS_KEY"), "clé privée PEM (BN_TLS_KEY)")
-	plain := flag.Bool("http", os.Getenv("BN_HTTP") == "1", "sert en HTTP, derrière un relais qui chiffre (BN_HTTP=1)")
-	keep := flag.Duration("keep", duration("BN_KEEP", 30*24*time.Hour), "durée de conservation (BN_KEEP, par exemple 720h)")
-	dns := flag.Bool("dns", os.Getenv("BN_DNS") != "0", "cherche le nom DNS des adresses extérieures (BN_DNS=0 pour ne pas le faire)")
-	aiURL := flag.String("ai-url", os.Getenv("BN_AI_URL"), "adresse d'un serveur llama.cpp qui rédige des règles Sigma, par exemple http://127.0.0.1:8080 (BN_AI_URL)")
-	aiModel := flag.String("ai-model", os.Getenv("BN_AI_MODEL"), "nom du modèle (BN_AI_MODEL)")
-	aiWait := flag.Duration("ai-timeout", duration("BN_AI_TIMEOUT", 10*time.Minute), "temps laissé au modèle pour une règle (BN_AI_TIMEOUT)")
-	v := flag.Bool("version", false, "affiche la version")
+	data := flag.String("data", env("BN_DATA", "/var/lib/boitenoire"), "data directory (BN_DATA)")
+	addr := flag.String("listen", env("BN_LISTEN", ":8443"), "listen address (BN_LISTEN)")
+	cert := flag.String("tls-cert", os.Getenv("BN_TLS_CERT"), "PEM certificate; empty: self-signed certificate created on first start (BN_TLS_CERT)")
+	key := flag.String("tls-key", os.Getenv("BN_TLS_KEY"), "PEM private key (BN_TLS_KEY)")
+	plain := flag.Bool("http", os.Getenv("BN_HTTP") == "1", "serve plain HTTP, behind a TLS-terminating proxy (BN_HTTP=1)")
+	keep := flag.Duration("keep", duration("BN_KEEP", 30*24*time.Hour), "retention period (BN_KEEP, for example 720h)")
+	dns := flag.Bool("dns", os.Getenv("BN_DNS") != "0", "look up the DNS names of external addresses (BN_DNS=0 to disable)")
+	aiURL := flag.String("ai-url", os.Getenv("BN_AI_URL"), "URL of a llama.cpp server that drafts Sigma rules, for example http://127.0.0.1:8080 (BN_AI_URL)")
+	aiModel := flag.String("ai-model", os.Getenv("BN_AI_MODEL"), "model name (BN_AI_MODEL)")
+	aiWait := flag.Duration("ai-timeout", duration("BN_AI_TIMEOUT", 10*time.Minute), "time allowed for the model to draft a rule (BN_AI_TIMEOUT)")
+	v := flag.Bool("version", false, "print the version")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
 	flag.Parse()
 	if *v {
@@ -62,15 +62,15 @@ func main() {
 		return
 	}
 	if (*cert == "") != (*key == "") {
-		log.Fatal("-tls-cert et -tls-key vont ensemble")
+		log.Fatal("-tls-cert and -tls-key must be set together")
 	}
 	if *keep < time.Hour {
-		log.Fatal("-keep : une heure au minimum")
+		log.Fatal("-keep: one hour minimum")
 	}
-	// Une erreur ici ne prive que de l'IA : la collecte passe d'abord.
+	// An error here only disables the AI: collection comes first.
 	ai, err := server.NewAI(*aiURL, *aiModel, os.Getenv("BN_AI_KEY"), *aiWait)
 	if err != nil {
-		log.Printf("BN_AI_URL : %v ; les règles Sigma ne pourront pas être rédigées par l'IA", err)
+		log.Printf("BN_AI_URL: %v; AI drafting of Sigma rules is disabled", err)
 	}
 	st, err := server.OpenStore(*data)
 	if err != nil {
@@ -97,7 +97,7 @@ func duration(k string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		log.Fatalf("%s : %v", k, err)
+		log.Fatalf("%s: %v", k, err)
 	}
 	return d
 }
@@ -131,7 +131,7 @@ func run(st *server.Store, data, addr, cert, key string, plain, dns bool, keep t
 		}
 		host, _ := os.Hostname()
 		_, port, _ := net.SplitHostPort(addr)
-		fmt.Printf("# /etc/boitenoire/agent.conf sur %s (le jeton ne sera plus affiché)\nBN_SERVER=https://%s:%s\nBN_TOKEN=%s\n", a[2], host, port, tok)
+		fmt.Printf("# /etc/boitenoire/agent.conf on %s (the token will not be shown again)\nBN_SERVER=https://%s:%s\nBN_TOKEN=%s\n", a[2], host, port, tok)
 		if fp != "" {
 			fmt.Printf("BN_FINGERPRINT=%s\n", fp)
 		}
@@ -156,7 +156,7 @@ func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep 
 		if err := st.SetPassword(p); err != nil {
 			return err
 		}
-		log.Printf("mot de passe de l'interface, affiché cette seule fois : %s", p)
+		log.Printf("web interface password, shown only this once: %s", p)
 	}
 	h := &server.Server{Store: st, Version: version, Secure: !plain, AI: ai}
 	srv := &http.Server{Addr: addr, Handler: h.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute,
@@ -166,7 +166,7 @@ func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep 
 	go func() {
 		for {
 			if err := st.Expire(ctx, keep); err != nil && ctx.Err() == nil {
-				log.Printf("effacement des données anciennes : %v", err)
+				log.Printf("deleting expired data: %v", err)
 			}
 			select {
 			case <-ctx.Done():
@@ -186,7 +186,7 @@ func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep 
 	}()
 	var err error
 	if plain {
-		log.Printf("en écoute sur http://%s (sans chiffrement)", addr)
+		log.Printf("listening on http://%s (unencrypted)", addr)
 		err = srv.ListenAndServe()
 	} else {
 		if own {
@@ -197,9 +197,9 @@ func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep 
 			if err != nil {
 				return err
 			}
-			log.Printf("certificat auto-signé, empreinte SHA-256 : %s", fp)
+			log.Printf("self-signed certificate, SHA-256 fingerprint: %s", fp)
 		}
-		log.Printf("en écoute sur https://%s", addr)
+		log.Printf("listening on https://%s", addr)
 		err = srv.ListenAndServeTLS(cert, key)
 	}
 	if errors.Is(err, http.ErrServerClosed) {
@@ -208,9 +208,9 @@ func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep 
 	return err
 }
 
-// ensureCert crée le certificat auto-signé s'il manque. Un fichier vide, laissé
-// par une coupure de courant, compte comme manquant ; un fichier abîmé autrement
-// reste en place, car les agents connaissent peut-être son empreinte.
+// ensureCert creates the self-signed certificate if it is missing. An empty file,
+// left behind by a power failure, counts as missing; a file damaged in any other
+// way is left in place, because the agents may know its fingerprint.
 func ensureCert(cert, key string) error {
 	if filled(cert) && filled(key) {
 		return nil
@@ -242,7 +242,7 @@ func filled(f string) bool {
 	return err == nil && st.Size() > 0
 }
 
-// writeSynced écrit f en entier ou pas du tout, même si la machine s'éteint.
+// writeSynced writes f completely or not at all, even if the machine loses power.
 func writeSynced(f string, b []byte, mode os.FileMode) error {
 	t, err := os.OpenFile(f+".tmp", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
@@ -271,7 +271,7 @@ func fingerprint(cert string) (string, error) {
 	}
 	p, _ := pem.Decode(b)
 	if p == nil {
-		return "", fmt.Errorf("%s : certificat illisible", cert)
+		return "", fmt.Errorf("%s: unreadable certificate", cert)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(p.Bytes)), nil
 }

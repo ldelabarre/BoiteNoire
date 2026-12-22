@@ -21,19 +21,19 @@ import (
 	"boitenoire/internal/sigma"
 )
 
-// SigmaRule est une règle importée.
+// SigmaRule is an imported rule.
 type SigmaRule struct {
 	ID       int64  `json:"id"`
 	Imported int64  `json:"imported"`
-	Made     string `json:"made,omitempty"`   // créée ici, avec ce modèle ; vide : importée
-	Edited   string `json:"edited,omitempty"` // date de la dernière modification ici, en ms ; vide : aucune
+	Made     string `json:"made,omitempty"`   // created here, with this model; empty: imported
+	Edited   string `json:"edited,omitempty"` // date of the last edit made here, in ms; empty: none
 	*sigma.Rule
 }
 
-// ruleCache évite de relire toutes les règles à chaque affichage.
+// ruleCache avoids reading all the rules again on every display.
 type ruleCache struct {
 	sync.Mutex
-	list []SigmaRule // nil : à relire ; jamais modifiée une fois publiée
+	list []SigmaRule // nil: to be reloaded; never modified once published
 }
 
 func (s *Store) SigmaRules(ctx context.Context) ([]SigmaRule, error) {
@@ -55,10 +55,11 @@ func (s *Store) SigmaRules(ctx context.Context) ([]SigmaRule, error) {
 		if err := rows.Scan(&r.ID, &src, &r.Imported, &r.Made, &r.Edited); err != nil {
 			return nil, err
 		}
-		if r.Rule, err = sigma.Parse(src); err != nil { // acceptée par une autre version
-			log.Printf("règle Sigma %d ignorée : %v", r.ID, err)
+		if r.Rule, err = sigma.Parse(src); err != nil { // accepted by another version
+			log.Printf("Sigma rule %d skipped: %v", r.ID, err)
 			continue
 		}
+		r.Made = english(r.Made)
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -82,16 +83,16 @@ type ImportError struct {
 	Error string `json:"error"`
 }
 
-// ImportReport dit ce qu'un import a donné.
+// ImportReport gives the outcome of an import.
 type ImportReport struct {
 	Added     int           `json:"added"`
 	Updated   int           `json:"updated"`
 	Unchanged int           `json:"unchanged"`
-	Kept      int           `json:"kept"`     // modifiées ici, laissées telles quelles
-	Unusable  int           `json:"unusable"` // importées, mais pas applicables aux données collectées
-	Other     int           `json:"other"`    // pour un autre système, laissées de côté
+	Kept      int           `json:"kept"`     // edited here, left as they are
+	Unusable  int           `json:"unusable"` // imported, but not applicable to the collected data
+	Other     int           `json:"other"`    // for another system, skipped
 	Failed    int           `json:"failed"`
-	Errors    []ImportError `json:"errors"` // les premières
+	Errors    []ImportError `json:"errors"` // the first ones
 }
 
 func (r *ImportReport) fail(file string, err error) {
@@ -105,9 +106,9 @@ type ruleFile struct {
 	src  []byte
 }
 
-// ImportSigma ajoute les règles de ces fichiers. Une règle déjà connue, au
-// même identifiant, est remplacée, sauf si elle a été importée puis modifiée
-// ici : mettre à jour les règles d'un éditeur ne doit pas défaire ce travail.
+// ImportSigma adds the rules in these files. A rule already known, with the
+// same identifier, is replaced, unless it was imported and then edited here:
+// updating a publisher's rules must not undo that work.
 func (s *Store) ImportSigma(files []ruleFile, rep *ImportReport) error {
 	type item struct{ uid, src string }
 	var items []item
@@ -118,7 +119,7 @@ func (s *Store) ImportSigma(files []ruleFile, rep *ImportReport) error {
 			continue
 		}
 		if len(docs) == 0 {
-			rep.fail(f.name, errors.New("fichier vide"))
+			rep.fail(f.name, errors.New("empty file"))
 		}
 		for _, d := range docs {
 			r, err := sigma.Parse(d)
@@ -189,19 +190,19 @@ func (s *Store) DeleteSigma(ids []int64) error {
 	return nil
 }
 
-// ---- exécution ----
+// ---- running rules ----
 
-// hitMax borne les événements renvoyés par règle ; le total, lui, est exact.
+// hitMax caps the events returned per rule; the total itself is exact.
 const hitMax = 100
 
 type SigmaHit struct {
 	Rule  int64  `json:"rule"`
 	Total int64  `json:"total"`
-	Procs []Proc `json:"procs,omitempty"` // les plus récents
+	Procs []Proc `json:"procs,omitempty"` // the most recent ones
 	Conns []Conn `json:"conns,omitempty"`
 	Files []File `json:"files,omitempty"`
 
-	skip *Origin // ligne à ne pas compter
+	skip *Origin // event not to be counted
 }
 
 func (h *SigmaHit) proc(p Proc) {
@@ -226,15 +227,15 @@ type SigmaRun struct {
 	Host  int64       `json:"host"`
 	From  int64       `json:"from"`
 	To    int64       `json:"to"`
-	Rules int         `json:"rules"` // exécutées
-	Procs int64       `json:"procs"` // examinés
+	Rules int         `json:"rules"` // run
+	Procs int64       `json:"procs"` // examined
 	Conns int64       `json:"conns"`
 	Files int64       `json:"files"`
 	Hits  []*SigmaHit `json:"hits"`
 }
 
-// RunSigma évalue des règles sur les programmes et les connexions présents sur
-// une machine pendant la période, et sur les accès aux fichiers.
+// RunSigma evaluates rules against the programs and connections present on a
+// machine during the time range, and against its file accesses.
 func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64) (*SigmaRun, error) {
 	all, err := s.SigmaRules(ctx)
 	if err != nil {
@@ -248,7 +249,7 @@ func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64)
 	return s.runSigma(ctx, host, from, to, all, nil)
 }
 
-// runSigma laisse de côté la ligne origin, si elle est donnée.
+// runSigma leaves out the origin event, if given.
 func (s *Store) runSigma(ctx context.Context, host, from, to int64, rules []SigmaRule, origin *Origin) (*SigmaRun, error) {
 	run := &SigmaRun{Host: host, From: from, To: to, Hits: []*SigmaHit{}}
 	by := map[sigma.Kind][]SigmaRule{}
@@ -260,7 +261,7 @@ func (s *Store) runSigma(ctx context.Context, host, from, to int64, rules []Sigm
 			run.Rules++
 		}
 	}
-	// Un fork n'a rien lancé : il porte la commande de son parent.
+	// A fork has launched nothing: it carries its parent's command.
 	f := Filter{Host: host, From: from, To: to}
 	w, a := f.where()
 	cols := "p." + strings.ReplaceAll(procCols, ",", ",p.")
@@ -399,9 +400,9 @@ func connEvent(c *Conn, exe, user string) *sigma.Event {
 // ---- HTTP ----
 
 const (
-	importMax = 64 << 20  // envoi
-	ruleMax   = 1 << 20   // un fichier de règle
-	unzipMax  = 128 << 20 // règles d'une archive, décompressées
+	importMax = 64 << 20  // upload
+	ruleMax   = 1 << 20   // one rule file
+	unzipMax  = 128 << 20 // rules of an archive, uncompressed
 	runMax    = 10 * time.Minute
 )
 
@@ -422,7 +423,7 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 	post := func(p string, f http.HandlerFunc) {
 		m.HandleFunc("POST "+p, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authed(r) {
-				fail(w, http.StatusUnauthorized, "connexion nécessaire")
+				fail(w, http.StatusUnauthorized, "login required")
 				return
 			}
 			f(w, r)
@@ -430,8 +431,8 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 	}
 	oops := func(w http.ResponseWriter, r *http.Request, err error) {
 		if r.Context().Err() == nil {
-			log.Printf("%s : %v", r.URL.Path, err)
-			fail(w, http.StatusInternalServerError, "erreur du serveur, voir son journal")
+			log.Printf("%s: %v", r.URL.Path, err)
+			fail(w, http.StatusInternalServerError, "server error, see the server log")
 		}
 	}
 	post("/api/sigma/import", func(w http.ResponseWriter, r *http.Request) {
@@ -451,7 +452,7 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 	post("/api/sigma/delete", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ IDs []int64 }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in) != nil {
-			fail(w, http.StatusBadRequest, "demande illisible")
+			fail(w, http.StatusBadRequest, "unreadable request")
 			return
 		}
 		if err := st.DeleteSigma(in.IDs); err != nil {
@@ -466,15 +467,15 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 			IDs            []int64
 		}
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in) != nil || in.Host <= 0 || in.From >= in.To || len(in.IDs) == 0 {
-			fail(w, http.StatusBadRequest, "demande illisible")
+			fail(w, http.StatusBadRequest, "unreadable request")
 			return
 		}
 		if !s.running.TryLock() {
-			fail(w, http.StatusConflict, "une autre exécution est en cours, réessayez quand elle sera finie")
+			fail(w, http.StatusConflict, "another run is in progress, try again when it has finished")
 			return
 		}
 		defer s.running.Unlock()
-		// La lecture aussi : son délai, en passant, annulerait la demande.
+		// Reads too: when their deadline passes, it would cancel the request.
 		rc := http.NewResponseController(w)
 		rc.SetReadDeadline(time.Now().Add(runMax + time.Minute))
 		rc.SetWriteDeadline(time.Now().Add(runMax + time.Minute))
@@ -483,7 +484,7 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 		run, err := st.RunSigma(ctx, in.Host, in.From, in.To, in.IDs)
 		switch {
 		case ctx.Err() == context.DeadlineExceeded:
-			fail(w, http.StatusServiceUnavailable, "trop de données pour une seule exécution : choisissez une période plus courte")
+			fail(w, http.StatusServiceUnavailable, "too much data for a single run: choose a shorter time range")
 		case err != nil:
 			oops(w, r, err)
 		default:
@@ -493,22 +494,22 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 	s.draftRoutes(get, post, oops)
 }
 
-// readRules lit les fichiers envoyés : des règles YAML, ou des archives ZIP
-// qui en contiennent.
+// readRules reads the uploaded files: YAML rules, or ZIP archives containing
+// them.
 func readRules(r *http.Request, rep *ImportReport) ([]ruleFile, error) {
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		var big *http.MaxBytesError
 		if errors.As(err, &big) {
-			return nil, fmt.Errorf("envoi trop gros : %d Mo au plus", importMax>>20)
+			return nil, fmt.Errorf("upload too large: %d MB maximum", importMax>>20)
 		}
-		return nil, errors.New("envoi illisible")
+		return nil, errors.New("unreadable upload")
 	}
 	defer r.MultipartForm.RemoveAll()
 	var out []ruleFile
 	for _, h := range r.MultipartForm.File["file"] {
 		f, err := h.Open()
 		if err != nil {
-			return nil, errors.New("envoi illisible")
+			return nil, errors.New("unreadable upload")
 		}
 		out, err = readFile(out, f, h, rep)
 		f.Close()
@@ -517,7 +518,7 @@ func readRules(r *http.Request, rep *ImportReport) ([]ruleFile, error) {
 		}
 	}
 	if len(out) == 0 && rep.Failed == 0 {
-		return nil, errors.New("aucune règle : choisissez des fichiers .yml ou une archive .zip qui en contient")
+		return nil, errors.New("no rules: choose .yml files or a .zip archive containing them")
 	}
 	return out, nil
 }
@@ -525,12 +526,12 @@ func readRules(r *http.Request, rep *ImportReport) ([]ruleFile, error) {
 func readFile(out []ruleFile, f multipart.File, h *multipart.FileHeader, rep *ImportReport) ([]ruleFile, error) {
 	read := func(name string, size int64, r io.Reader) {
 		if size > ruleMax {
-			rep.fail(name, errors.New("trop gros pour une règle"))
+			rep.fail(name, errors.New("too large for a rule"))
 			return
 		}
 		b, err := io.ReadAll(io.LimitReader(r, ruleMax+1))
 		if err != nil || len(b) > ruleMax {
-			rep.fail(name, errors.New("illisible"))
+			rep.fail(name, errors.New("unreadable"))
 			return
 		}
 		out = append(out, ruleFile{name, bytes.TrimPrefix(b, []byte("\ufeff"))})
@@ -543,7 +544,7 @@ func readFile(out []ruleFile, f multipart.File, h *multipart.FileHeader, rep *Im
 	}
 	z, err := zip.NewReader(f, h.Size)
 	if err != nil {
-		rep.fail(h.Filename, errors.New("archive ZIP illisible"))
+		rep.fail(h.Filename, errors.New("unreadable ZIP archive"))
 		return out, nil
 	}
 	total := int64(0)
@@ -552,11 +553,11 @@ func readFile(out []ruleFile, f multipart.File, h *multipart.FileHeader, rep *Im
 			continue
 		}
 		if total += min(int64(e.UncompressedSize64), ruleMax); total > unzipMax {
-			return nil, errors.New("archive trop grosse une fois décompressée")
+			return nil, errors.New("archive too large once uncompressed")
 		}
 		r, err := e.Open()
 		if err != nil {
-			rep.fail(e.Name, errors.New("illisible"))
+			rep.fail(e.Name, errors.New("unreadable"))
 			continue
 		}
 		read(e.Name, int64(min(e.UncompressedSize64, 1<<40)), r)

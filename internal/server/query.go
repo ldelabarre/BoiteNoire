@@ -26,7 +26,7 @@ type Host struct {
 	Lost      int64    `json:"lost"`
 	Skew      int64    `json:"skew"`
 	Missing   []string `json:"missing"`
-	Files     string   `json:"files"` // off, writes, all ; vide : agent d'avant la collecte des fichiers
+	Files     string   `json:"files"` // off, writes, all; empty: agent older than file collection
 	Addrs     []string `json:"addrs"`
 }
 
@@ -48,18 +48,21 @@ func (s *Store) Hosts(ctx context.Context) ([]Host, error) {
 		h.Addrs = strings.Fields(a.String)
 		if miss != "" {
 			h.Missing = strings.Split(miss, "\n")
+			for i, m := range h.Missing {
+				h.Missing[i] = english(m)
+			}
 		}
 		out = append(out, h)
 	}
 	return out, rows.Err()
 }
 
-// resolver retrouve la machine derrière une adresse, pour une période : une
-// adresse peut changer de machine (DHCP).
+// resolver finds the machine behind an address, for a time range: an address
+// can move from one machine to another (DHCP).
 type resolver struct{ owners map[string][]int64 }
 
 func (s *Store) resolver(ctx context.Context, from, to int64) (*resolver, error) {
-	// Les adresses sont relevées une fois par minute : marge de deux relevés.
+	// Addresses are sampled once a minute: allow a margin of two samples.
 	rows, err := s.r.QueryContext(ctx, `SELECT addr, host FROM addrs WHERE first<=? AND last>=?`, to+120000, from-120000)
 	if err != nil {
 		return nil, err
@@ -77,8 +80,8 @@ func (s *Store) resolver(ctx context.Context, from, to int64) (*resolver, error)
 	return r, rows.Err()
 }
 
-// host renvoie la machine qui porte addr, vue depuis from ; 0 si aucune, ou si
-// plusieurs la portent (les 172.17.0.x de Docker existent partout).
+// host returns the machine that holds addr, as seen from from; 0 if none, or if
+// several hold it (Docker's 172.17.0.x addresses exist everywhere).
 func (r *resolver) host(from int64, addr string) int64 {
 	if a, err := netip.ParseAddr(addr); err == nil && a.IsLoopback() {
 		return from
@@ -105,14 +108,14 @@ func (r *resolver) addrs(host int64) (out []string) {
 type Port struct {
 	Proto string `json:"proto"`
 	Port  int    `json:"port"`
-	Comm  string `json:"comm"` // programme qui sert, à défaut celui qui appelle
+	Comm  string `json:"comm"` // serving program, or else the calling one
 	Conns int64  `json:"conns"`
 	Fails int64  `json:"fails"`
 	Bytes int64  `json:"bytes"`
 }
 
-// Edge va de celui qui ouvre la connexion vers celui qui la reçoit. Une
-// extrémité est une machine (Src, Dst) ou une adresse extérieure (…IP).
+// Edge goes from the side that opens the connection to the side that receives
+// it. Each end is a machine (Src, Dst) or an external address (…IP).
 type Edge struct {
 	Src     int64  `json:"src,omitempty"`
 	SrcIP   string `json:"srcIP,omitempty"`
@@ -122,8 +125,8 @@ type Edge struct {
 	DstName *Name  `json:"dstName,omitempty"`
 	Conns   int64  `json:"conns"`
 	Fails   int64  `json:"fails"`
-	Out     int64  `json:"out"`  // octets de Src vers Dst
-	Back    int64  `json:"back"` // octets de Dst vers Src
+	Out     int64  `json:"out"`  // bytes from Src to Dst
+	Back    int64  `json:"back"` // bytes from Dst to Src
 	Ports   []Port `json:"ports"`
 }
 
@@ -146,7 +149,7 @@ func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
 		proto string
 		port  int
 	}
-	type view struct { // ce qu'une des deux extrémités a vu
+	type view struct { // what one of the two ends saw
 		e     Edge
 		ports map[portKey]*Port
 	}
@@ -201,9 +204,9 @@ func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
 	out := make([]*Edge, 0, len(views))
 	var ips []string
 	for k, two := range views {
-		// Entre deux machines suivies, chacune raconte le même échange : on
-		// garde un seul récit, celui de l'appelant (qui voit aussi les échecs)
-		// sauf s'il a manqué des connexions.
+		// Between two monitored machines, each reports the same traffic:
+		// keep a single account, the caller's (which also sees failures),
+		// unless it missed some connections.
 		v, in := two[0], two[1]
 		if v == nil || in != nil && in.e.Conns > v.e.Conns-v.e.Fails && in.e.Out+in.e.Back > v.e.Out+v.e.Back {
 			v = in
@@ -212,7 +215,7 @@ func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
 		e.Src, e.Dst, e.SrcIP, e.DstIP = k.src, k.dst, k.srcIP, k.dstIP
 		for pk, p := range v.ports {
 			if in != nil && v != in && in.ports[pk] != nil && in.ports[pk].Comm != "" {
-				p.Comm = in.ports[pk].Comm // le programme serveur en dit plus que le client
+				p.Comm = in.ports[pk].Comm // the server program says more than the client
 			}
 			e.Ports = append(e.Ports, *p)
 		}
@@ -223,7 +226,7 @@ func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
 			e.Ports = e.Ports[:50]
 		}
 		out = append(out, &e)
-		if ip := k.srcIP + k.dstIP; ip != "" { // une seule extrémité peut être extérieure
+		if ip := k.srcIP + k.dstIP; ip != "" { // only one end can be external
 			ips = append(ips, ip)
 		}
 	}
@@ -260,8 +263,8 @@ type Bucket struct {
 	In    int64    `json:"in"`
 	Out   int64    `json:"out"`
 	Fails int64    `json:"fails"`
-	Mods  int64    `json:"mods"`  // fichiers modifiés
-	Reads int64    `json:"reads"` // fichiers lus, parmi ceux que l'agent suit
+	Mods  int64    `json:"mods"`  // files modified
+	Reads int64    `json:"reads"` // files read, among those the agent tracks
 }
 
 func (s *Store) Timeline(ctx context.Context, host, from, to int64, n int64) (step int64, out []Bucket, err error) {
@@ -324,17 +327,17 @@ type Proc struct {
 	Cmd    string `json:"cmd"`
 	Unit   string `json:"unit"`
 	Start  int64  `json:"start"`
-	End    int64  `json:"end"` // 0 : en cours
+	End    int64  `json:"end"` // 0: running
 	Exec   bool   `json:"exec"`
 	Code   int    `json:"code"`
 	Signal int    `json:"signal"`
 	OOM    bool   `json:"oom"`
-	Guess  bool   `json:"guess"` // fin supposée : l'agent s'est arrêté avant
+	Guess  bool   `json:"guess"` // assumed end: the agent stopped before it
 }
 
 const procCols = `host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom,guess`
 
-// dest reçoit procCols ; fix traduit ensuite les valeurs propres à la base.
+// dest receives procCols; fix then converts database-specific values.
 func (p *Proc) dest() []any {
 	return []any{&p.Host, &p.ID, &p.Parent, &p.PID, &p.PPID, &p.User, &p.Login, &p.Comm, &p.Exe, &p.Cmd, &p.Unit, &p.Start, &p.End, &p.Exec, &p.Code, &p.Signal, &p.OOM, &p.Guess}
 }
@@ -343,6 +346,7 @@ func (p *Proc) fix() {
 	if p.End == open {
 		p.End = 0
 	}
+	p.Unit = englishUnit(p.Unit)
 }
 
 func (s *Store) procs(ctx context.Context, q string, args ...any) ([]Proc, error) {
@@ -372,8 +376,8 @@ type Conn struct {
 	LPort    int    `json:"lport"`
 	RAddr    string `json:"raddr"`
 	RPort    int    `json:"rport"`
-	Peer     int64  `json:"peer"`           // machine distante, si elle est suivie
-	Name     *Name  `json:"name,omitempty"` // sinon, son nom DNS s'il est connu
+	Peer     int64  `json:"peer"`           // remote machine, if it is monitored
+	Name     *Name  `json:"name,omitempty"` // otherwise, its DNS name if known
 	PID      int64  `json:"pid"`
 	Proc     int64  `json:"proc"`
 	Comm     string `json:"comm"`
@@ -397,6 +401,7 @@ func (c *Conn) fix(res *resolver) {
 	if c.End == open {
 		c.End = 0
 	}
+	c.Err = english(c.Err)
 	c.Peer = res.host(c.Host, c.RAddr)
 }
 
@@ -421,8 +426,8 @@ func (s *Store) conns(ctx context.Context, res *resolver, q string, args ...any)
 	return out, s.nameConns(ctx, out)
 }
 
-// File réunit les accès de même nature d'un processus à un fichier, sur
-// quelques minutes au plus ; voir proto.File.
+// File groups the accesses of the same kind by a process to a file, over a few
+// minutes at most; see proto.File.
 type File struct {
 	Host  int64  `json:"host"`
 	ID    int64  `json:"id"`
@@ -461,20 +466,20 @@ func (s *Store) files(ctx context.Context, q string, args ...any) ([]File, error
 	return out, rows.Err()
 }
 
-// Filter choisit les lignes d'une liste ; les champs vides n'excluent rien.
+// Filter selects the rows of a list; empty fields exclude nothing.
 type Filter struct {
-	Host     int64 // 0 : toutes les machines
+	Host     int64 // 0: all machines
 	From, To int64
 	Q        string
-	Kind     string // procs : exec, failed ; conns : in, out, failed ; files : mods ou une opération
+	Kind     string // procs: exec, failed; conns: in, out, failed; files: mods or an operation
 	Peer     int64
 	PeerIP   string
 	Limit    int
 	Offset   int
 }
 
-// where écrit la condition commune : vivant pendant la période. Ce qui est
-// resté ouvert sur une machine muette ne dépasse pas sa dernière nouvelle.
+// where writes the common condition: alive during the time range. Whatever is
+// still open on a silent machine does not extend past its last report.
 func (f *Filter) where() (string, []any) {
 	w, a := `WHERE start<=? AND stop>=?`, []any{f.To, f.From}
 	if f.Host != 0 {
@@ -487,8 +492,8 @@ func (f *Filter) where() (string, []any) {
 	return w, a
 }
 
-// fileSpan majore la durée d'une ligne de files : l'index sur start suffit alors
-// à trouver celles qui touchent une période.
+// fileSpan is an upper bound on the duration of a files row: the index on start is
+// then enough to find the rows that overlap a time range.
 const fileSpan = 10 * 60 * 1000
 
 func (f *Filter) whereFiles() (string, []any) {
@@ -499,7 +504,7 @@ func (f *Filter) whereFiles() (string, []any) {
 	return w + ` AND host IN (SELECT id FROM hosts)`, a
 }
 
-// like cherche chaque mot dans l'une des colonnes.
+// like looks for each word in any of the columns.
 func like(q string, cols ...string) (w string, a []any) {
 	for _, word := range strings.Fields(q) {
 		p := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(word) + "%"
@@ -522,7 +527,7 @@ func (s *Store) count(ctx context.Context, table, w string, a []any) (n int64, e
 
 func (s *Store) Procs(ctx context.Context, f Filter) (n int64, out []Proc, err error) {
 	w, a := f.where()
-	lw, la := like(f.Q, "cmd", "exe", "comm", "user", "login", "unit", "pid")
+	lw, la := like(f.Q, "cmd", "exe", "comm", "user", "login", unitText, "pid")
 	w, a = w+lw, append(a, la...)
 	switch f.Kind {
 	case "exec":
@@ -619,7 +624,7 @@ func (s *Store) Listeners(ctx context.Context, host, from, to int64) ([]Listener
 
 type ProcDetail struct {
 	Proc      Proc   `json:"proc"`
-	Ancestors []Proc `json:"ancestors"` // du plus proche au plus lointain
+	Ancestors []Proc `json:"ancestors"` // from nearest to farthest
 	Children  []Proc `json:"children"`
 	Conns     []Conn `json:"conns"`
 	Files     []File `json:"files"`

@@ -2,12 +2,12 @@
 
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 //
-// Sondes eBPF de Boîte noire : cycle de vie des processus, connexions TCP,
-// échanges UDP, accès aux fichiers. Aucune sonde TCP n'est posée sur le chemin des données : les
-// octets sont lus dans tcp_sock à la fermeture et par un itérateur.
+// eBPF probes of Boîte noire: process life cycle, TCP connections, UDP
+// traffic, file accesses. No TCP probe sits on the data path: the bytes are
+// read from tcp_sock on close and by an iterator.
 //
-// Les structures du noyau sont déclarées a minima ; CO-RE replace chaque champ
-// selon le noyau qui exécute le programme (Linux 5.8 ou plus, avec BTF).
+// Kernel structures are declared minimally; CO-RE relocates each field for
+// the kernel that runs the program (Linux 5.8 or later, with BTF).
 
 #include <linux/types.h>
 #include <linux/bpf.h>
@@ -29,7 +29,7 @@
 
 #define KERN __attribute__((preserve_access_index))
 
-// ---- structures du noyau ----
+// ---- kernel structures ----
 
 typedef struct { int counter; } atomic_t;
 typedef struct { __u32 val; } kuid_t;
@@ -99,7 +99,7 @@ struct bpf_iter_meta { struct seq_file *seq; } KERN;
 struct bpf_iter__bpf_map_elem { struct bpf_iter_meta *meta; void *map; void *key; void *value; } KERN;
 struct bpf_iter__tcp { struct bpf_iter_meta *meta; struct sock_common *sk_common; __u32 uid; } KERN;
 
-// ---- événements ----
+// ---- events ----
 
 enum kind { EV_FORK = 1, EV_EXEC, EV_EXIT, EV_OOM, EV_TCP_OPEN, EV_TCP_OWNER, EV_TCP_CLOSE, EV_TCP_FAIL };
 
@@ -107,14 +107,14 @@ struct proc_event {
 	__u32 kind;
 	__u32 pid;
 	__u64 ts; // CLOCK_BOOTTIME, ns
-	__u64 start; // démarrage du processus, même horloge
+	__u64 start; // process start, same clock
 	__u32 ppid;
 	__u32 uid;
 	__u32 loginuid;
 	__s32 exit_code;
 	__u32 netns;
-	__u32 args_len; // taille réelle, même si la copie est tronquée
-	__u64 pstart; // démarrage du parent
+	__u32 args_len; // actual size, even if the copy is truncated
+	__u64 pstart; // parent start
 	char comm[COMM_LEN];
 	char cgroup[CG_LEN];
 	char file[FILE_LEN];
@@ -149,7 +149,7 @@ struct conn_event {
 
 struct conn_bytes { __u64 sk; __u64 start; __u64 tx; __u64 rx; };
 
-// Connexions déjà ouvertes au démarrage de l'agent.
+// Connections already open when the agent started.
 struct seed { __u64 sk; __u64 inode; __u64 tx; __u64 rx; struct conn c; };
 
 struct udp_key {
@@ -169,12 +169,12 @@ struct udp_val {
 	__u64 pstart;
 	__u8 laddr[16];
 	char comm[COMM_LEN];
-	__u32 first_rx; // le premier paquet vu était reçu
+	__u32 first_rx; // the first packet seen was a received one
 	__u32 pad;
 };
 
-// Un accès à un fichier. paths contient les noms du fichier vers la racine,
-// chacun terminé par un octet nul : d'abord path, puis old (len1, len2 octets).
+// A file access. paths holds the names from the file up to the root, each
+// NUL-terminated: first path, then old (len1, len2 bytes).
 #define PATHS_LEN 4096
 struct file_event {
 	__u32 op;
@@ -184,11 +184,11 @@ struct file_event {
 	__u32 uid;
 	__u16 len1;
 	__u16 len2;
-	__u8 cut1; // chemin trop long : il manque le début
+	__u8 cut1; // path too long: the beginning is missing
 	__u8 cut2;
-	__u8 raw2; // old est un texte tel quel (cible d'un lien symbolique)
+	__u8 raw2; // old is verbatim text (target of a symbolic link)
 	__u8 pad;
-	__u32 pos; // fin de ce qui est écrit dans paths
+	__u32 pos; // end of what is written in paths
 	char comm[COMM_LEN];
 	char paths[PATHS_LEN];
 };
@@ -228,7 +228,7 @@ struct {
 	__type(value, __u64);
 } lost SEC(".maps");
 
-// Un emplacement par programme : struct proc_event dépasse la pile eBPF.
+// One slot per program: struct proc_event exceeds the eBPF stack.
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 4);
@@ -246,7 +246,7 @@ static __always_inline void emit(void *e, __u64 size)
 	}
 }
 
-// ---- processus ----
+// ---- processes ----
 
 static __always_inline struct proc_event *proc_event(__u32 kind, __u32 slot, struct task_struct *t)
 {
@@ -275,11 +275,11 @@ SEC("tp_btf/sched_process_fork")
 int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
 {
 	if (BPF_CORE_READ(child, pid) != BPF_CORE_READ(child, tgid))
-		return 0; // un thread
+		return 0; // a thread
 	struct proc_event *e = proc_event(EV_FORK, 0, child);
 	if (e) {
-		// real_parent du fils peut être le grand-parent (CLONE_PARENT) :
-		// c'est bien ce que /proc montrerait.
+		// the child's real_parent can be the grandparent (CLONE_PARENT):
+		// that is indeed what /proc would show.
 		emit(e, SHORT_EVENT);
 	}
 	return 0;
@@ -311,7 +311,7 @@ SEC("tp_btf/sched_process_exit")
 int BPF_PROG(on_exit, struct task_struct *p)
 {
 	if (BPF_CORE_READ(p, signal, live.counter) != 0)
-		return 0; // il reste des threads
+		return 0; // some threads remain
 	struct proc_event *e = proc_event(EV_EXIT, 2, p);
 	if (!e)
 		return 0;
@@ -374,7 +374,7 @@ int BPF_PROG(on_state, struct sock *sk, int old, int new)
 		return 0;
 	__u64 key = (__u64)sk;
 
-	if (new == TCP_SYN_SENT) { // connect(), dans le processus appelant
+	if (new == TCP_SYN_SENT) { // connect(), in the calling process
 		struct conn c = {};
 		c.start = bpf_ktime_get_boot_ns();
 		set_owner(&c);
@@ -392,7 +392,7 @@ int BPF_PROG(on_state, struct sock *sk, int old, int new)
 			if (c)
 				e.c = *c;
 		} else {
-			e.c.inbound = 1; // accept() donnera le processus
+			e.c.inbound = 1; // accept() will give the process
 		}
 		if (!e.c.start)
 			e.c.start = e.ts;
@@ -442,8 +442,8 @@ static __always_inline int accepted(struct sock *sk)
 	return 0;
 }
 
-// inet_csk_accept a changé de signature dans Linux 6.10. Le chargeur essaie
-// d'abord l'ancienne : le vérificateur la refuse sur un noyau récent.
+// inet_csk_accept changed its signature in Linux 6.10. The loader tries the
+// old one first: the verifier rejects it on a recent kernel.
 SEC("fexit/inet_csk_accept")
 int BPF_PROG(on_accept_old, struct sock *sk, int flags, int *err, _Bool kern, struct sock *ret)
 {
@@ -456,7 +456,7 @@ int BPF_PROG(on_accept, struct sock *sk, void *arg, struct sock *ret)
 	return accepted(ret);
 }
 
-// Octets des connexions encore ouvertes, lus à la demande de l'agent.
+// Bytes of the connections still open, read at the agent's request.
 SEC("iter/bpf_map_elem")
 int read_bytes(struct bpf_iter__bpf_map_elem *ctx)
 {
@@ -470,7 +470,7 @@ int read_bytes(struct bpf_iter__bpf_map_elem *ctx)
 	return 0;
 }
 
-// Connexions ouvertes avant l'agent, dans l'espace réseau du lecteur.
+// Connections opened before the agent, in the reader's network namespace.
 SEC("iter/tcp")
 int read_existing(struct bpf_iter__tcp *ctx)
 {
@@ -478,7 +478,7 @@ int read_existing(struct bpf_iter__tcp *ctx)
 	if (!sk)
 		return 0;
 	__u8 st = BPF_CORE_READ(sk, skc_state);
-	// Ni LISTEN, ni les mini-sockets TIME_WAIT (6) et NEW_SYN_RECV (12).
+	// Neither LISTEN, nor the TIME_WAIT (6) and NEW_SYN_RECV (12) mini-sockets.
 	if (st != 1 && st != 4 && st != 5 && st != 8 && st != 9 && st != 11)
 		return 0;
 	struct seed s = {};
@@ -487,7 +487,7 @@ int read_existing(struct bpf_iter__tcp *ctx)
 	s.inode = BPF_CORE_READ((struct sock *)sk, sk_socket, file, f_inode, i_ino);
 	set_addrs(&s.c, sk);
 	set_bytes(&s.tx, &s.rx, sk);
-	// BPF_NOEXIST : une connexion déjà vue par on_state garde ses données.
+	// BPF_NOEXIST: a connection already seen by on_state keeps its data.
 	if (bpf_map_update_elem(&live, &s.sk, &s.c, BPF_NOEXIST) != 0)
 		return 0;
 	bpf_seq_write(ctx->meta->seq, &s, sizeof(s));
@@ -526,7 +526,7 @@ static __always_inline int udp_sent(struct sock *sk, struct msghdr *msg, int ret
 		.lport = c.lport, .rport = c.rport};
 	__builtin_memcpy(k.raddr, c.raddr, 16);
 	void *name = BPF_CORE_READ(msg, msg_name);
-	if (name) { // sendto() : sockaddr_in ou sockaddr_in6, déjà copié dans le noyau
+	if (name) { // sendto(): sockaddr_in or sockaddr_in6, already copied into the kernel
 		__u16 fam = 0, port = 0;
 		bpf_probe_read_kernel(&fam, 2, name);
 		bpf_probe_read_kernel(&port, 2, name + 2);
@@ -543,7 +543,7 @@ static __always_inline int udp_sent(struct sock *sk, struct msghdr *msg, int ret
 		return 0;
 	}
 	if (k.family == AF_INET6 && family == AF_INET6) {
-		__u32 *w = (void *)k.raddr; // ::ffff:a.b.c.d est compté par udp_sendmsg
+		__u32 *w = (void *)k.raddr; // ::ffff:a.b.c.d is counted by udp_sendmsg
 		if (w[0] == 0 && w[1] == 0 && w[2] == bpf_htonl(0xffff))
 			return 0;
 	}
@@ -593,17 +593,17 @@ int BPF_PROG(on_udp_recv, struct sock *sk, struct sk_buff *skb, int len)
 	return 0;
 }
 
-// ---- fichiers ----
+// ---- files ----
 //
-// Un noyau ouvre des milliers de fichiers par seconde : le tri se fait ici.
-// Seules partent les ouvertures en écriture et les lectures de fichiers dont le
-// nom, ou celui du dossier, est surveillé ; l'agent vérifie le chemin complet.
+// A kernel opens thousands of files per second: the filtering is done here.
+// Only opens for writing are sent, and reads of files whose name, or directory
+// name, is watched; the agent checks the full path.
 
 enum file_op { F_READ = 1, F_WRITE, F_CREATE, F_RENAME, F_DELETE };
 
 #define FMODE_WRITE 0x2
 #define FMODE_CREATED 0x100000
-#define FMODE_NOACCOUNT 0x20000000 // ouverture interne d'overlayfs, déjà vue
+#define FMODE_NOACCOUNT 0x20000000 // internal overlayfs open, already seen
 #define O_TMPFILE_BIT 020000000
 #define S_IFMT 0170000
 #define S_IFREG 0100000
@@ -611,7 +611,7 @@ enum file_op { F_READ = 1, F_WRITE, F_CREATE, F_RENAME, F_DELETE };
 #define S_IFDIR 0040000
 #define PROC_MAGIC 0x9fa0
 
-// À part : une rafale de fichiers ne doit pas faire perdre des processus.
+// Separate: a burst of files must not cause processes to be lost.
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 8 << 20);
@@ -624,7 +624,7 @@ struct {
 	__type(value, struct file_conf);
 } file_config SEC(".maps");
 
-// Noms surveillés en lecture. Valeur : 1 pour un fichier, 2 pour un dossier.
+// Names watched for reads. Value: 1 for a file, 2 for a directory.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 1024);
@@ -632,9 +632,9 @@ struct {
 	__type(value, __u32);
 } file_names SEC(".maps");
 
-// Les fonctions security_path_* connaissent le point de montage mais passent
-// avant le contrôle des droits ; security_inode_* passent après, sans le
-// connaître. La première note, la seconde envoie.
+// The security_path_* functions know the mount point but run before the
+// permission check; security_inode_* run after it, without knowing the mount
+// point. The first one takes note, the second one sends.
 struct file_pending { __u64 mnt; __u64 dentry; };
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
@@ -650,13 +650,13 @@ struct {
 	__type(value, struct file_event);
 } file_scratch SEC(".maps");
 
-// bound garde la valeur dans le registre que le vérificateur vient de borner.
+// bound keeps the value in the register that the verifier has just bounded.
 #define bound(v) asm volatile("" : "+r"(v))
 
 #define PATH_DEPTH 40
-// walk ajoute à e->paths les noms de d jusqu'à la racine, à travers les
-// montages ; *cut dit s'il en manque. La position reste en mémoire : dans un
-// registre, le vérificateur en suivrait chaque valeur possible.
+// walk appends to e->paths the names from d up to the root, across mounts;
+// *cut says whether some are missing. The position stays in memory: in a
+// register, the verifier would track every possible value of it.
 static __always_inline void walk(struct file_event *e, __u32 max, struct dentry *d, struct vfsmount *mnt, __u8 *cut)
 {
 	struct mount *m = (void *)mnt - bpf_core_field_offset(struct mount, mnt);
@@ -708,10 +708,10 @@ static __always_inline void file_emit(struct file_event *e)
 {
 	__u64 len = *(volatile __u32 *)&e->pos;
 	bound(len);
-	if (len > PATHS_LEN || !e->len1) // sans nom : memfd
+	if (len > PATHS_LEN || !e->len1) // no name: memfd
 		return;
-	// Réveiller l'agent à chaque accès coûterait plus que l'accès : il vide le
-	// tampon à son rythme, ou plus tôt si un quart est plein.
+	// Waking the agent on every access would cost more than the access: it drains
+	// the buffer at its own pace, or sooner if a quarter of it is full.
 	__u64 flags = bpf_ringbuf_query(&file_events, BPF_RB_AVAIL_DATA) > (2 << 20) ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP;
 	if (bpf_ringbuf_output(&file_events, e, __builtin_offsetof(struct file_event, paths) + len, flags) != 0) {
 		__u32 z = 0;
@@ -725,12 +725,12 @@ static __always_inline struct file_conf *file_conf(void)
 {
 	__u32 z = 0;
 	struct file_conf *c = bpf_map_lookup_elem(&file_config, &z);
-	// Les fichiers de l'agent lui-même : les suivre en créerait d'autres.
+	// The agent's own files: tracking them would create more of them.
 	return c && c->self != bpf_get_current_pid_tgid() >> 32 ? c : 0;
 }
 
-// Les réglages que le noyau expose en fichiers ne sont pas des fichiers. /proc
-// passe quand même : l'agent y garde /proc/sys.
+// Settings that the kernel exposes as files are not files. /proc is let
+// through anyway: the agent keeps /proc/sys from it.
 static __always_inline int unreal(unsigned long magic)
 {
 	switch (magic) {
@@ -772,7 +772,7 @@ int BPF_PROG(on_file_open, struct file *file, int ret)
 	if (mode & FMODE_WRITE) {
 		op = mode & FMODE_CREATED ? F_CREATE : F_WRITE;
 		if (file->f_flags & O_TMPFILE_BIT)
-			return 0; // sans nom
+			return 0; // no name
 	} else if (mode & FMODE_CREATED) {
 		op = F_CREATE;
 	} else if (!(c->all_reads && magic != PROC_MAGIC) && !named(d, 1) && !named(BPF_CORE_READ(d, d_parent), 2)) {
@@ -797,8 +797,8 @@ static __always_inline int file_note(const struct path *dir, struct dentry *d)
 	return 0;
 }
 
-// file_noted renvoie le montage noté pour d, une seule fois : overlayfs refait
-// l'opération sur ses propres couches dans le même appel.
+// file_noted returns the mount noted for d, only once: overlayfs repeats the
+// operation on its own layers within the same call.
 static __always_inline struct vfsmount *file_noted(struct dentry *d)
 {
 	__u64 id = bpf_get_current_pid_tgid();

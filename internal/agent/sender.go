@@ -25,8 +25,8 @@ import (
 	"boitenoire/internal/proto"
 )
 
-// sender envoie les lots dans l'ordre. Quand le serveur ne répond pas, ils
-// vont sur le disque et repartent dès qu'il revient.
+// sender sends the batches in order. When the server does not respond, they go
+// to disk and are sent again as soon as it is back.
 type sender struct {
 	cfg    Config
 	client *http.Client
@@ -38,10 +38,10 @@ type sender struct {
 func newSender(cfg Config) (*sender, error) {
 	u, err := url.Parse(cfg.Server)
 	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
-		return nil, fmt.Errorf("adresse de serveur invalide : %q (attendu https://machine:8443)", cfg.Server)
+		return nil, fmt.Errorf("invalid server URL: %q (expected https://host:8443)", cfg.Server)
 	}
 	if ip := net.ParseIP(u.Hostname()); u.Scheme == "http" && !cfg.AllowHTTP && u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return nil, errors.New("http:// enverrait les données et le jeton en clair : utilisez https://, ou BN_ALLOW_HTTP=1 si le lien est déjà chiffré")
+		return nil, errors.New("http:// would send the data and the token in clear text: use https://, or BN_ALLOW_HTTP=1 if the link is already encrypted")
 	}
 	if err := os.MkdirAll(cfg.SpoolDir, 0o700); err != nil {
 		return nil, err
@@ -51,16 +51,16 @@ func newSender(cfg Config) (*sender, error) {
 	if cfg.Fingerprint != "" {
 		want, err := hex.DecodeString(strings.ReplaceAll(strings.TrimPrefix(strings.ToLower(cfg.Fingerprint), "sha256:"), ":", ""))
 		if err != nil || len(want) != sha256.Size {
-			return nil, errors.New("empreinte de certificat invalide (64 chiffres hexadécimaux attendus)")
+			return nil, errors.New("invalid certificate fingerprint (expected 64 hexadecimal digits)")
 		}
-		// Le certificat du serveur est auto-signé : on exige exactement celui-là.
+		// The server certificate is self-signed: require exactly that one.
 		t.TLSClientConfig.InsecureSkipVerify = true
 		t.TLSClientConfig.VerifyConnection = func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
-				return errors.New("le serveur n'a présenté aucun certificat")
+				return errors.New("the server presented no certificate")
 			}
 			if got := sha256.Sum256(cs.PeerCertificates[0].Raw); !bytes.Equal(got[:], want) {
-				return fmt.Errorf("le certificat du serveur n'est pas celui attendu (reçu SHA256:%x)", got)
+				return fmt.Errorf("the server certificate is not the expected one (got SHA256:%x)", got)
 			}
 			return nil
 		}
@@ -72,7 +72,7 @@ func (s *sender) queue(b *proto.Batch) {
 	var buf bytes.Buffer
 	z := gzip.NewWriter(&buf)
 	if err := json.NewEncoder(z).Encode(b); err != nil {
-		log.Printf("lot illisible : %v", err)
+		log.Printf("unreadable batch: %v", err)
 		return
 	}
 	z.Close()
@@ -93,14 +93,14 @@ func (s *sender) run(ctx context.Context) {
 			backoff = min(backoff*2, time.Minute)
 		}
 	}
-	waiting := true // un envoi de la réserve est prévu
+	waiting := true // a send from the spool is scheduled
 	for {
 		select {
 		case b, ok := <-s.ch:
 			if !ok {
 				return
 			}
-			if ctx.Err() != nil || waiting { // les plus anciens d'abord
+			if ctx.Err() != nil || waiting { // oldest first
 				s.store(b)
 				if !waiting {
 					waiting = true
@@ -139,14 +139,14 @@ func (s *sender) run(ctx context.Context) {
 
 func (s *sender) fail(err error) {
 	if !s.down {
-		log.Printf("serveur injoignable, les données sont gardées sur le disque : %v", err)
+		log.Printf("server unreachable, data is being kept on disk: %v", err)
 	}
 	s.down = true
 }
 
 func (s *sender) up() {
 	if s.down {
-		log.Printf("serveur de nouveau joignable")
+		log.Printf("server reachable again")
 	}
 	s.down = false
 }
@@ -161,7 +161,7 @@ func (s *sender) store(b []byte) {
 	s.seq = max(s.seq+1, time.Now().UnixNano())
 	name := filepath.Join(s.cfg.SpoolDir, fmt.Sprintf("%020d.gz", s.seq))
 	if err := os.WriteFile(name+".tmp", b, 0o600); err != nil {
-		log.Printf("lot perdu, écriture impossible : %v", err)
+		log.Printf("batch lost, cannot write it: %v", err)
 		os.Remove(name + ".tmp")
 		return
 	}
@@ -173,7 +173,7 @@ func (s *sender) store(b []byte) {
 			size += st.Size()
 		}
 		if size > s.cfg.SpoolMax {
-			log.Printf("réserve pleine : %d lots parmi les plus anciens sont supprimés", i+1)
+			log.Printf("spool full: deleting the %d oldest batches", i+1)
 			for _, f := range files[:i+1] {
 				os.Remove(f)
 			}
@@ -182,14 +182,14 @@ func (s *sender) store(b []byte) {
 	}
 }
 
-// post renvoie nil quand le lot est réglé : accepté, ou refusé pour de bon.
+// post returns nil when the batch is settled: accepted, or rejected for good.
 func (s *sender) post(b []byte) error {
 	req, err := http.NewRequest("POST", strings.TrimRight(s.cfg.Server, "/")+"/api/ingest", bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+s.cfg.Token)
-	req.Header.Set("X-BN-Time", strconv.FormatInt(time.Now().UnixMilli(), 10)) // l'écart d'horloge fausse la chronologie
+	req.Header.Set("X-BN-Time", strconv.FormatInt(time.Now().UnixMilli(), 10)) // clock skew distorts the timeline
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
 	r, err := s.client.Do(req)
@@ -203,8 +203,8 @@ func (s *sender) post(b []byte) error {
 	case r.StatusCode < 300:
 		return nil
 	case r.StatusCode == http.StatusBadRequest || r.StatusCode == http.StatusRequestEntityTooLarge:
-		log.Printf("lot refusé par le serveur : %s", bytes.TrimSpace(msg))
+		log.Printf("batch rejected by the server: %s", bytes.TrimSpace(msg))
 		return nil
 	}
-	return fmt.Errorf("%s : %s", r.Status, bytes.TrimSpace(msg))
+	return fmt.Errorf("%s: %s", r.Status, bytes.TrimSpace(msg))
 }

@@ -1,5 +1,5 @@
-// Package server reçoit les lots des agents, les range dans SQLite et sert
-// l'interface web.
+// Package server receives the agents' batches, stores them in SQLite and serves
+// the web interface.
 package server
 
 import (
@@ -25,8 +25,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// open marque ce qui n'est pas terminé. Une vraie valeur, plutôt que NULL,
-// laisse les index répondre à « encore là après telle date ».
+// open marks what has not ended. A real value, rather than NULL, lets the
+// indexes answer "still there after this date".
 const open = int64(1) << 60
 
 const schema = `
@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS names(
 
 type Store struct {
 	w, r *sql.DB
-	mu   sync.Mutex // un seul écrivain
+	mu   sync.Mutex // a single writer
 
 	rules ruleCache
 }
@@ -95,13 +95,13 @@ func OpenStore(dir string) (*Store, error) {
 	w.SetMaxOpenConns(1)
 	if _, err := w.Exec(schema); err != nil {
 		w.Close()
-		return nil, fmt.Errorf("%s : %w", f, err)
+		return nil, fmt.Errorf("%s: %w", f, err)
 	}
-	// Colonnes ajoutées depuis la première version de la base.
+	// Columns added since the first version of the database.
 	for _, c := range []string{`hosts ADD COLUMN files`, `sigma_rules ADD COLUMN made`, `sigma_rules ADD COLUMN edited`} {
 		if _, err := w.Exec(`ALTER TABLE ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			w.Close()
-			return nil, fmt.Errorf("%s : %w", f, err)
+			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 	}
 	os.Chmod(f, 0o600)
@@ -118,22 +118,22 @@ func (s *Store) Close() { s.r.Close(); s.w.Close() }
 
 func hash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
 
-// ---- machines et mot de passe ----
+// ---- machines and password ----
 
-// AddHost inscrit une machine et renvoie son jeton, montré une seule fois.
+// AddHost registers a machine and returns its token, shown only once.
 func (s *Store) AddHost(label string) (string, error) {
 	if label = strings.TrimSpace(label); label == "" {
-		return "", errors.New("nom de machine vide")
+		return "", errors.New("empty machine name")
 	}
 	tok := "bn_" + rand.Text()
 	_, err := s.w.Exec(`INSERT INTO hosts(label, token, created) VALUES(?,?,?)`, label, hash(tok), time.Now().UnixMilli())
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
-		return "", fmt.Errorf("la machine %q existe déjà ; « agent token %s » lui donne un nouveau jeton", label, label)
+		return "", fmt.Errorf("machine %q already exists; 'agent token %s' issues it a new token", label, label)
 	}
 	return tok, err
 }
 
-// NewToken remplace le jeton d'une machine ; l'ancien cesse de valoir.
+// NewToken replaces the token of a machine; the old one stops working.
 func (s *Store) NewToken(label string) (string, error) {
 	tok := "bn_" + rand.Text()
 	r, err := s.w.Exec(`UPDATE hosts SET token=?, machine='' WHERE label=?`, hash(tok), label)
@@ -141,12 +141,12 @@ func (s *Store) NewToken(label string) (string, error) {
 		return "", err
 	}
 	if n, _ := r.RowsAffected(); n == 0 {
-		return "", fmt.Errorf("machine %q inconnue", label)
+		return "", fmt.Errorf("unknown machine %q", label)
 	}
 	return tok, nil
 }
 
-// RemoveHost efface une machine et tout ce qu'elle a envoyé.
+// RemoveHost deletes a machine and everything it has sent.
 func (s *Store) RemoveHost(label string) error {
 	tx, err := s.w.Begin()
 	if err != nil {
@@ -155,7 +155,7 @@ func (s *Store) RemoveHost(label string) error {
 	defer tx.Rollback()
 	var id int64
 	if err := tx.QueryRow(`SELECT id FROM hosts WHERE label=?`, label).Scan(&id); err != nil {
-		return fmt.Errorf("machine %q inconnue", label)
+		return fmt.Errorf("unknown machine %q", label)
 	}
 	for _, t := range []string{"addrs", "batches", "procs", "conns", "files", "flows", "listeners", "metrics"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE host=?`, id); err != nil {
@@ -173,7 +173,7 @@ func (s *Store) RemoveHost(label string) error {
 
 func (s *Store) SetPassword(p string) error {
 	if len(p) < 10 || len(p) > 72 {
-		return errors.New("le mot de passe doit faire de 10 à 72 caractères")
+		return errors.New("the password must be 10 to 72 characters long")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(p), 12)
 	if err != nil {
@@ -191,11 +191,11 @@ func (s *Store) passwordHash() string {
 
 func (s *Store) HasPassword() bool { return s.passwordHash() != "" }
 
-// ---- réception ----
+// ---- ingestion ----
 
 var (
-	errToken   = errors.New("jeton inconnu")
-	errMachine = errors.New("ce jeton est déjà utilisé par une autre machine ; inscrivez celle-ci avec « bn-server agent add »")
+	errToken   = errors.New("unknown token")
+	errMachine = errors.New("this token is already used by another machine; register this one with 'bn-server agent add'")
 )
 
 func (s *Store) hostByToken(tok string) (id int64, err error) {
@@ -220,8 +220,8 @@ func endOf(t int64) int64 {
 	return t
 }
 
-// Ingest applique un lot, une seule fois. Les états sont fusionnés de façon
-// que l'ordre d'arrivée ne compte pas ; skew est l'avance de l'agent en ms.
+// Ingest applies a batch, exactly once. States are merged in such a way that
+// the order of arrival does not matter; skew is how far ahead the agent is, in ms.
 func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -242,11 +242,11 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 	if r, err := tx.Exec(`INSERT OR IGNORE INTO batches VALUES(?,?,?)`, host, b.ID, time.Now().UnixMilli()); err != nil {
 		return err
 	} else if n, _ := r.RowsAffected(); n == 0 {
-		return nil // déjà reçu : l'accusé s'était perdu
+		return nil // already received: the acknowledgement was lost
 	}
 
 	if b.Epoch > epoch {
-		// L'agent a redémarré. Ce qui vit encore sera renvoyé, et rouvert.
+		// The agent has restarted. Whatever is still alive will be sent again, and reopened.
 		for _, t := range []string{"procs", "conns"} {
 			if _, err := tx.Exec(`UPDATE `+t+` SET stop=max(start,?), guess=1 WHERE host=? AND stop=?`, seen, host, open); err != nil {
 				return err
@@ -286,8 +286,8 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 	}
 	maps.DeleteFunc(outside, func(a string, _ bool) bool { return !nameable(a) })
 	named, now := slices.Collect(maps.Keys(outside)), time.Now().UnixMilli()
-	// Une vraie fin l'emporte sur « ouvert » et sur une fin supposée ; un état
-	// ouvert ne rouvre qu'une fin supposée.
+	// A real end wins over "open" and over an assumed end; an open state only
+	// reopens an assumed end.
 	merge := fmt.Sprintf(`stop=CASE
 		WHEN guess=1 THEN excluded.stop
 		WHEN excluded.stop=%[1]d THEN stop
@@ -337,8 +337,8 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 	return tx.Commit()
 }
 
-// Expire efface ce qui est terminé depuis plus longtemps que keep, par petits
-// morceaux pour ne pas bloquer la réception.
+// Expire deletes what ended longer ago than keep, in small chunks so as not to
+// block ingestion.
 func (s *Store) Expire(ctx context.Context, keep time.Duration) error {
 	cut := time.Now().Add(-keep).UnixMilli()
 	var ids []int64
@@ -385,7 +385,7 @@ func (s *Store) Expire(ctx context.Context, keep time.Duration) error {
 		`DELETE FROM listeners WHERE last<?`: cut,
 		`DELETE FROM addrs WHERE last<?`:     cut,
 		`DELETE FROM names WHERE seen<?`:     cut,
-		// Un agent garde au plus quelques jours de lots en réserve.
+		// An agent spools a few days of batches at most.
 		`DELETE FROM batches WHERE at<?`: time.Now().Add(-30 * 24 * time.Hour).UnixMilli(),
 	} {
 		s.mu.Lock()

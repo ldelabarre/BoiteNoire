@@ -26,12 +26,12 @@ func TestEnsureCert(t *testing.T) {
 	}
 	first := make()
 	if make() != first {
-		t.Error("un certificat valable a été remplacé : les agents le refuseraient")
+		t.Error("a valid certificate was replaced: the agents would reject the new one")
 	}
 	if st, _ := os.Stat(key); st.Mode().Perm() != 0o600 {
-		t.Errorf("clé lisible par d'autres : %v", st.Mode())
+		t.Errorf("key readable by others: %v", st.Mode())
 	}
-	for _, f := range []string{cert, key} { // coupure juste après la création
+	for _, f := range []string{cert, key} { // power failure right after creation
 		if err := os.Truncate(f, 0); err != nil {
 			t.Fatal(err)
 		}

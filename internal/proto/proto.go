@@ -1,20 +1,20 @@
-// Package proto décrit ce que l'agent envoie au serveur.
+// Package proto describes what the agent sends to the server.
 //
-// Toutes les dates sont en millisecondes Unix. Procs, Conns et Files portent un état
-// complet, que le serveur fusionne par identifiant ; Flows et Lost sont des
-// incréments, que le serveur n'applique qu'une fois par lot (Batch.ID).
+// All dates are in Unix milliseconds. Procs, Conns and Files carry a complete
+// state, which the server merges by identifier; Flows and Lost are increments,
+// which the server applies only once per batch (Batch.ID).
 package proto
 
 const Version = 1
 
-// MaxBody borne la taille d'un lot décompressé.
+// MaxBody caps the size of an uncompressed batch.
 const MaxBody = 64 << 20
 
 type Batch struct {
 	Version   int        `json:"v"`
 	ID        string     `json:"id"`
 	SentAt    int64      `json:"sent"`
-	Epoch     int64      `json:"epoch"` // démarrage de l'agent : un nouveau clôt ce que l'ancien a laissé ouvert
+	Epoch     int64      `json:"epoch"` // agent start time: a new one closes what the old one left open
 	Host      Host       `json:"host"`
 	Procs     []Proc     `json:"procs,omitempty"`
 	Conns     []Conn     `json:"conns,omitempty"`
@@ -22,11 +22,11 @@ type Batch struct {
 	Listeners []Listener `json:"listeners,omitempty"`
 	Metrics   []Metric   `json:"metrics,omitempty"`
 	Files     []File     `json:"files,omitempty"`
-	Lost      uint64     `json:"lost,omitempty"` // événements perdus depuis le lot précédent
+	Lost      uint64     `json:"lost,omitempty"` // events lost since the previous batch
 }
 
 type Host struct {
-	MachineID string   `json:"machine_id"` // condensat de /etc/machine-id
+	MachineID string   `json:"machine_id"` // hash of /etc/machine-id
 	Name      string   `json:"name"`
 	OS        string   `json:"os"`
 	Kernel    string   `json:"kernel"`
@@ -34,33 +34,33 @@ type Host struct {
 	MemKB     int64    `json:"mem_kb"`
 	Boot      int64    `json:"boot"`
 	Agent     string   `json:"agent"`
-	Missing   []string `json:"missing,omitempty"` // ce que le noyau ne permet pas de collecter
-	Files     string   `json:"files,omitempty"`   // collecte des fichiers : off, writes, all ; vide avant qu'elle existe
-	Addrs     []string `json:"addrs"`             // sans les adresses de bouclage
+	Missing   []string `json:"missing,omitempty"` // what the kernel does not support collecting
+	Files     string   `json:"files,omitempty"`   // file collection: off, writes, all; empty before it existed
+	Addrs     []string `json:"addrs"`             // without loopback addresses
 }
 
 type Proc struct {
-	ID     int64  `json:"id"` // 53 bits, exact en JavaScript
+	ID     int64  `json:"id"` // 53 bits, exact in JavaScript
 	Parent int64  `json:"parent,omitempty"`
 	PID    uint32 `json:"pid"`
 	PPID   uint32 `json:"ppid"`
 	User   string `json:"user"`
-	Login  string `json:"login,omitempty"` // utilisateur de la session d'origine (sudo, su)
+	Login  string `json:"login,omitempty"` // user of the original session (sudo, su)
 	Comm   string `json:"comm"`
 	Exe    string `json:"exe,omitempty"`
 	Cmd    string `json:"cmd,omitempty"`
-	Unit   string `json:"unit,omitempty"` // service systemd ou conteneur
+	Unit   string `json:"unit,omitempty"` // systemd service or container
 	Start  int64  `json:"start"`
 	End    int64  `json:"end,omitempty"`
-	Exec   bool   `json:"exec,omitempty"` // a lancé un programme (sinon simple fork)
+	Exec   bool   `json:"exec,omitempty"` // launched a program (otherwise a plain fork)
 	Code   int    `json:"code,omitempty"`
 	Signal int    `json:"signal,omitempty"`
 	OOM    bool   `json:"oom,omitempty"`
 }
 
-// File réunit les accès de même nature d'un processus à un fichier, sur
-// quelques minutes. Un Path qui finit par « / » réunit de même tous les autres
-// fichiers d'un dossier, quand le processus en touche trop pour les citer.
+// File groups the accesses of the same kind by a process to a file, over a few
+// minutes. A Path ending in "/" likewise groups all the other files of a
+// directory, when the process touches too many to list them.
 type File struct {
 	ID    int64  `json:"id"`
 	Proc  int64  `json:"proc"`
@@ -69,7 +69,7 @@ type File struct {
 	Comm  string `json:"comm"`
 	Op    string `json:"op"` // read, write, create, rename, delete
 	Path  string `json:"path"`
-	Old   string `json:"old,omitempty"` // rename : ancien nom ; create : cible du lien
+	Old   string `json:"old,omitempty"` // rename: old name; create: link target
 	Start int64  `json:"start"`
 	End   int64  `json:"end"`
 	Count int64  `json:"count"`
@@ -92,11 +92,11 @@ type Conn struct {
 	Err      string `json:"err,omitempty"`
 	Tx       int64  `json:"tx,omitempty"`
 	Rx       int64  `json:"rx,omitempty"`
-	Existing bool   `json:"existing,omitempty"` // déjà ouverte au démarrage de l'agent
+	Existing bool   `json:"existing,omitempty"` // already open when the agent started
 }
 
-// Flow cumule les échanges d'une minute. Port est celui du service : distant
-// pour une connexion sortante, local pour une entrante.
+// Flow accumulates the traffic of one minute. Port is that of the service: remote
+// for an outbound connection, local for an inbound one.
 type Flow struct {
 	Minute int64  `json:"min"`
 	In     bool   `json:"in,omitempty"`
@@ -122,7 +122,7 @@ type Listener struct {
 
 type Metric struct {
 	TS     int64   `json:"ts"`
-	CPU    float64 `json:"cpu"` // % de la machine entière
+	CPU    float64 `json:"cpu"` // % of the whole machine
 	MemPct float64 `json:"mem"`
 	Load   float64 `json:"load"`
 }

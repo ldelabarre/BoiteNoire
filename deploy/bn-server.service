@@ -1,5 +1,5 @@
 [Unit]
-Description=Boîte noire : serveur et interface web
+Description=Boîte noire: server and web interface
 Documentation=https://github.com/ldelabarre/BoiteNoire
 After=network-online.target
 Wants=network-online.target
