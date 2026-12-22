@@ -1,6 +1,6 @@
 # Boîte noire
 
-Boîte noire ("black box", as in a flight recorder) records the activity of Linux machines with eBPF (processes, commands, network connections, file accesses), consolidates it on a server and displays it in a web interface: which machine talks to which machine, then, for a given machine and time range, everything that was collected.
+Boîte noire records the activity of Linux machines with eBPF (processes, commands, network connections, file accesses), consolidates it on a server and displays it in a web interface: which machine talks to which machine, then, for a given machine and time range, everything that was collected.
 
 The idea comes from [clifr](https://github.com/jlruedab/clifr), which keeps its data on each machine. Boîte noire is a separate program, written without reusing its code.
 
@@ -9,6 +9,10 @@ machine A ─ bn-agent ─┐
 machine B ─ bn-agent ─┼─ HTTPS ─▶ bn-server (SQLite) ─▶ browser
 machine C ─ bn-agent ─┘
 ```
+
+## Why "Boîte noire"?
+
+*Boîte noire* is French for "black box", the everyday name for an aircraft's flight recorder. A flight recorder runs quietly throughout every flight, and when something goes wrong, investigators use it to work out what happened, second by second. This project does the same for Linux machines: it records in the background, so that after an incident you can go back to the exact moment and see what ran, who launched it, what it connected to and which files it changed. The recording is also sent to a separate server, so what has already been sent is still there if the machine itself is lost.
 
 ## What you can do
 
