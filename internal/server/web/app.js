@@ -99,6 +99,22 @@ function login(msg) {
   pw.focus();
 }
 
+// L'en-tête est reconstruit à chaque actualisation : l'état ouvert vit donc ici.
+let authorOpen = false;
+function author() {
+  const out = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
+  return h('details', { class: 'author', open: authorOpen, ontoggle: e => { if (e.target.isConnected) authorOpen = e.target.open; } },
+    h('summary', { 'data-keep': 'author' }, 'Auteur'),
+    h('div', {}, h('b', {}, 'Luis Delabarre'),
+      h('a', { href: 'mailto:luis.delabarre@gmail.com' }, 'luis.delabarre@gmail.com'),
+      out('https://www.linkedin.com/in/luisdelabarre', 'www.linkedin.com/in/luisdelabarre')));
+}
+function closeAuthor() {
+  authorOpen = false;
+  $('.author')?.removeAttribute('open');
+}
+addEventListener('pointerdown', e => { if ($('.author')?.open && !e.target.closest('.author')) closeAuthor(); }, true);
+
 function header(from, to) {
   const shift = d => { const w = to - from; go({ from: Math.round(from + d * w), to: Math.round(to + d * w) }); };
   const a = h('input', { type: 'datetime-local', step: 1, 'aria-label': 'Début', value: local(from) });
@@ -107,6 +123,7 @@ function header(from, to) {
   a.addEventListener('change', apply); b.addEventListener('change', apply);
   return h('header', {},
     h('a', { class: 'brand', href: link({ view: 'carte', ...clean }) }, h('img', { src: 'icon.svg', alt: '' }), 'Boîte noire'),
+    author(),
     h('nav', {}, h('a', { href: link({ view: 'carte', ...clean }), class: st.view === 'carte' && 'on' }, 'Carte'),
       h('a', { href: link({ view: 'recherche', ...clean }), class: st.view === 'recherche' && 'on' }, 'Recherche'),
       h('a', { href: link({ view: 'sigma', ...clean, sh: st.view === 'machine' ? st.id : '' }), class: st.view === 'sigma' && 'on' }, 'Règles Sigma'),
@@ -867,6 +884,6 @@ async function ruleDrawer(signal) {
   }
   showDrawer(st.rule, 'Détail de la règle', close, body);
 }
-addEventListener('keydown', e => { if (e.key === 'Escape' && (st.proc || st.rule)) go(st.gen ? { gen: '' } : st.proc ? { proc: '', ph: '' } : { rule: '' }); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && authorOpen) { closeAuthor(); $('.author summary')?.focus(); } else if (e.key === 'Escape' && (st.proc || st.rule)) go(st.gen ? { gen: '' } : st.proc ? { proc: '', ph: '' } : { rule: '' }); });
 addEventListener('hashchange', () => render());
 render();
