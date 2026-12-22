@@ -171,6 +171,8 @@ sudo install bin/bn-agent /usr/local/bin/
 sudo systemctl restart bn-agent
 ```
 
+Rechargez ensuite la page de l'interface si elle était restée ouverte. `bn-server -version` affiche la version installée.
+
 Les données et les réglages sont gardés. Pendant le redémarrage du serveur, les agents mettent leurs lots en réserve. Un ancien agent continue de fonctionner avec un nouveau serveur, sans ce qu'il ne sait pas encore collecter.
 
 ## Accès aux fichiers
