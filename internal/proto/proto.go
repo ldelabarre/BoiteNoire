@@ -1,6 +1,6 @@
 // Package proto décrit ce que l'agent envoie au serveur.
 //
-// Toutes les dates sont en millisecondes Unix. Procs et Conns portent un état
+// Toutes les dates sont en millisecondes Unix. Procs, Conns et Files portent un état
 // complet, que le serveur fusionne par identifiant ; Flows et Lost sont des
 // incréments, que le serveur n'applique qu'une fois par lot (Batch.ID).
 package proto
@@ -21,6 +21,7 @@ type Batch struct {
 	Flows     []Flow     `json:"flows,omitempty"`
 	Listeners []Listener `json:"listeners,omitempty"`
 	Metrics   []Metric   `json:"metrics,omitempty"`
+	Files     []File     `json:"files,omitempty"`
 	Lost      uint64     `json:"lost,omitempty"` // événements perdus depuis le lot précédent
 }
 
@@ -34,6 +35,7 @@ type Host struct {
 	Boot      int64    `json:"boot"`
 	Agent     string   `json:"agent"`
 	Missing   []string `json:"missing,omitempty"` // ce que le noyau ne permet pas de collecter
+	Files     string   `json:"files,omitempty"`   // collecte des fichiers : off, writes, all ; vide avant qu'elle existe
 	Addrs     []string `json:"addrs"`             // sans les adresses de bouclage
 }
 
@@ -54,6 +56,23 @@ type Proc struct {
 	Code   int    `json:"code,omitempty"`
 	Signal int    `json:"signal,omitempty"`
 	OOM    bool   `json:"oom,omitempty"`
+}
+
+// File réunit les accès de même nature d'un processus à un fichier, sur
+// quelques minutes. Un Path qui finit par « / » réunit de même tous les autres
+// fichiers d'un dossier, quand le processus en touche trop pour les citer.
+type File struct {
+	ID    int64  `json:"id"`
+	Proc  int64  `json:"proc"`
+	PID   uint32 `json:"pid"`
+	User  string `json:"user"`
+	Comm  string `json:"comm"`
+	Op    string `json:"op"` // read, write, create, rename, delete
+	Path  string `json:"path"`
+	Old   string `json:"old,omitempty"` // rename : ancien nom ; create : cible du lien
+	Start int64  `json:"start"`
+	End   int64  `json:"end"`
+	Count int64  `json:"count"`
 }
 
 type Conn struct {

@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS conns(
 CREATE INDEX IF NOT EXISTS conns_start ON conns(host, start);
 CREATE INDEX IF NOT EXISTS conns_end ON conns(host, stop);
 CREATE INDEX IF NOT EXISTS conns_proc ON conns(host, proc);
+CREATE TABLE IF NOT EXISTS files(
+  host INTEGER, id INTEGER, proc INTEGER NOT NULL, pid INTEGER NOT NULL, user TEXT NOT NULL, comm TEXT NOT NULL,
+  op TEXT NOT NULL, path TEXT NOT NULL, old TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER NOT NULL, count INTEGER NOT NULL,
+  PRIMARY KEY(host, id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS files_start ON files(host, start);
+CREATE INDEX IF NOT EXISTS files_proc ON files(host, proc);
 CREATE TABLE IF NOT EXISTS flows(
   minute INTEGER, host INTEGER, dir INTEGER, proto TEXT, raddr TEXT, port INTEGER, comm TEXT,
   conns INTEGER NOT NULL, fails INTEGER NOT NULL, tx INTEGER NOT NULL, rx INTEGER NOT NULL,
@@ -91,10 +97,12 @@ func OpenStore(dir string) (*Store, error) {
 		w.Close()
 		return nil, fmt.Errorf("%s : %w", f, err)
 	}
-	// Bases créées avant les règles faites ici.
-	if _, err := w.Exec(`ALTER TABLE sigma_rules ADD COLUMN made TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
-		w.Close()
-		return nil, fmt.Errorf("%s : %w", f, err)
+	// Colonnes ajoutées depuis la première version de la base.
+	for _, c := range []string{`hosts ADD COLUMN files`, `sigma_rules ADD COLUMN made`} {
+		if _, err := w.Exec(`ALTER TABLE ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			w.Close()
+			return nil, fmt.Errorf("%s : %w", f, err)
+		}
 	}
 	os.Chmod(f, 0o600)
 	r, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")
@@ -149,7 +157,7 @@ func (s *Store) RemoveHost(label string) error {
 	if err := tx.QueryRow(`SELECT id FROM hosts WHERE label=?`, label).Scan(&id); err != nil {
 		return fmt.Errorf("machine %q inconnue", label)
 	}
-	for _, t := range []string{"addrs", "batches", "procs", "conns", "flows", "listeners", "metrics"} {
+	for _, t := range []string{"addrs", "batches", "procs", "conns", "files", "flows", "listeners", "metrics"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE host=?`, id); err != nil {
 			return err
 		}
@@ -247,9 +255,9 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 		epoch = b.Epoch
 	}
 	h := &b.Host
-	if _, err := tx.Exec(`UPDATE hosts SET machine=?, name=?, os=?, kernel=?, cpus=?, mem_kb=?, boot=?, agent=?, epoch=?, lost=lost+?, skew=?, missing=?,
+	if _, err := tx.Exec(`UPDATE hosts SET machine=?, name=?, os=?, kernel=?, cpus=?, mem_kb=?, boot=?, agent=?, epoch=?, lost=lost+?, skew=?, missing=?, files=?,
 		first_seen=CASE first_seen WHEN 0 THEN ? ELSE min(first_seen,?) END, last_seen=max(last_seen,?) WHERE id=?`,
-		h.MachineID, h.Name, h.OS, h.Kernel, h.CPUs, h.MemKB, h.Boot, h.Agent, epoch, int64(b.Lost), skew, strings.Join(h.Missing, "\n"), b.SentAt, b.SentAt, b.SentAt, host); err != nil {
+		h.MachineID, h.Name, h.OS, h.Kernel, h.CPUs, h.MemKB, h.Boot, h.Agent, epoch, int64(b.Lost), skew, strings.Join(h.Missing, "\n"), h.Files, b.SentAt, b.SentAt, b.SentAt, host); err != nil {
 		return err
 	}
 
@@ -303,6 +311,12 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 			len(b.Conns), func(i int) []any {
 				c := &b.Conns[i]
 				return []any{host, c.ID, c.Proto, b2i(c.In), c.LAddr, c.LPort, c.RAddr, c.RPort, c.PID, c.Proc, c.Comm, c.Start, endOf(c.End), b2i(c.Failed), c.Err, c.Tx, c.Rx, b2i(c.Existing)}
+			}),
+		run(`INSERT INTO files(host,id,proc,pid,user,comm,op,path,old,start,stop,count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT DO UPDATE SET start=min(start,excluded.start), stop=max(stop,excluded.stop), count=max(count,excluded.count)`,
+			len(b.Files), func(i int) []any {
+				f := &b.Files[i]
+				return []any{host, f.ID, f.Proc, f.PID, f.User, f.Comm, f.Op, f.Path, f.Old, f.Start, f.End, f.Count}
 			}),
 		run(`INSERT INTO flows VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET conns=conns+excluded.conns, fails=fails+excluded.fails, tx=tx+excluded.tx, rx=rx+excluded.rx`,
 			len(b.Flows), func(i int) []any {
@@ -358,6 +372,9 @@ func (s *Store) Expire(ctx context.Context, keep time.Duration) error {
 			if err := del(`DELETE FROM `+t+` WHERE host=?1 AND id IN (SELECT id FROM `+t+` WHERE host=?1 AND stop<?2 LIMIT 5000)`, h, cut); err != nil {
 				return err
 			}
+		}
+		if err := del(`DELETE FROM files WHERE host=?1 AND id IN (SELECT id FROM files WHERE host=?1 AND start<?2 LIMIT 5000)`, h, cut); err != nil {
+			return err
 		}
 		if err := del(`DELETE FROM metrics WHERE host=?1 AND ts IN (SELECT ts FROM metrics WHERE host=?1 AND ts<?2 LIMIT 5000)`, h, cut); err != nil {
 			return err

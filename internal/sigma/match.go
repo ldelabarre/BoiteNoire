@@ -116,6 +116,10 @@ const (
 	fSourcePort
 	fDestinationIP
 	fDestinationPort
+	fTargetFilename
+	fSourceFilename
+	fPathName
+	fNameType
 	fArgs // a0, a1… : jusqu'à la fin
 	nArgs = 32
 
@@ -127,6 +131,8 @@ var fields = map[Kind]map[string]int{
 		"ParentCommandLine": fParentCommandLine, "ParentUser": fParentUser, "ParentProcessId": fParentProcessID},
 	Network: {"Image": fImage, "User": fUser, "ProcessId": fProcessID, "Protocol": fProtocol, "Initiated": fInitiated,
 		"SourceIp": fSourceIP, "SourcePort": fSourcePort, "DestinationIp": fDestinationIP, "DestinationPort": fDestinationPort},
+	Files:  {"Image": fImage, "CommandLine": fCommandLine, "User": fUser, "ProcessId": fProcessID, "TargetFilename": fTargetFilename, "SourceFilename": fSourceFilename},
+	Path:   {"name": fPathName, "nametype": fNameType},
 	Execve: {},
 }
 
@@ -210,6 +216,46 @@ func NetworkEvent(c *Conn) *Event {
 	e.set(fDestinationIP, c.DstIP)
 	e.set(fDestinationPort, id(int64(c.DstPort)))
 	return e
+}
+
+// File décrit un accès à un fichier.
+type File struct {
+	Proc      Proc
+	Op        string // comme dans proto.File
+	Path, Old string
+}
+
+func FileEvent(f *File) *Event {
+	e := &Event{}
+	e.set(fImage, f.Proc.Image)
+	e.set(fCommandLine, strings.Join(Args(f.Proc.Command), " "))
+	e.set(fUser, f.Proc.User)
+	e.set(fProcessID, id(f.Proc.PID))
+	e.set(fTargetFilename, f.Path)
+	if f.Op == "rename" {
+		e.set(fSourceFilename, f.Old)
+	}
+	return e
+}
+
+// PathEvents rend les enregistrements PATH qu'auditd écrirait pour cet accès :
+// un renommage en donne deux.
+func PathEvents(f *File) []*Event {
+	one := func(name, kind string) *Event {
+		e := &Event{}
+		e.set(fPathName, name)
+		e.set(fNameType, kind)
+		return e
+	}
+	switch f.Op {
+	case "create":
+		return []*Event{one(f.Path, "CREATE")}
+	case "delete":
+		return []*Event{one(f.Path, "DELETE")}
+	case "rename":
+		return []*Event{one(f.Old, "DELETE"), one(f.Path, "CREATE")}
+	}
+	return []*Event{one(f.Path, "NORMAL")}
 }
 
 // Args redécoupe une ligne de commande telle que l'agent l'écrit : les
@@ -325,10 +371,10 @@ func (c *compiler) item(key string, n *yaml.Node) (node, error) {
 	if f, ok := fields[c.kind][name]; ok {
 		return wrap(&item{f, all, ms}), nil
 	}
-	if c.kind == Execve && name == "type" {
-		// Le type est connu d'avance : seuls les EXECVE peuvent être reconstitués.
+	if t := map[Kind]string{Execve: "EXECVE", Path: "PATH"}[c.kind]; t != "" && name == "type" {
+		// Le type est connu d'avance : seuls ces deux-là peuvent être reconstitués.
 		e := &Event{}
-		e.set(0, "EXECVE")
+		e.set(0, t)
 		v := wrap(&item{0, all, ms}).eval(e)
 		c.otherType = c.otherType || v == no
 		return constant(v), nil

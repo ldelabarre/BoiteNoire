@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/netip"
 	"os"
+	"slices"
 	"unsafe"
 
 	"github.com/cilium/ebpf"
@@ -71,17 +72,47 @@ type UDP struct {
 	Comm         string
 }
 
+// FileOp est ce qu'un programme a fait d'un fichier.
+type FileOp uint32
+
+const (
+	FileRead FileOp = iota + 1
+	FileWrite
+	FileCreate
+	FileRename
+	FileDelete
+)
+
+type File struct {
+	Op        FileOp
+	PID, UID  uint32
+	TS, Start uint64
+	Comm      string
+	Path      string // un « … » en tête : trop long, il manque le début
+	Old       string // ancien nom, ou cible d'un lien
+}
+
+// Files règle la collecte des accès aux fichiers.
+type Files struct {
+	Off      bool
+	AllReads bool
+	// Lectures à signaler : noms de fichiers, et noms de dossiers dont tous
+	// les fichiers comptent. L'appelant vérifie ensuite le chemin entier.
+	Names, Dirs []string
+}
+
 type Probe struct {
 	objs   bpfObjects
 	links  []link.Link
 	reader *ringbuf.Reader
+	files  *ringbuf.Reader // nil : pas de collecte des fichiers
 	bytes  *link.Iter
 	seed   *link.Iter
 	// Missing nomme les sondes facultatives que ce noyau refuse.
 	Missing []string
 }
 
-func Open() (*Probe, error) {
+func Open(files Files) (*Probe, error) {
 	if _, err := os.Stat("/sys/kernel/btf/vmlinux"); err != nil {
 		return nil, errors.New("ce noyau n'expose pas BTF (/sys/kernel/btf/vmlinux) : Linux 5.8 ou plus avec CONFIG_DEBUG_INFO_BTF est nécessaire")
 	}
@@ -96,16 +127,21 @@ func Open() (*Probe, error) {
 
 	// Les sondes facultatives sont chargées à part, avec les mêmes tables.
 	optional := map[string]*ebpf.ProgramSpec{}
-	for _, n := range []string{"on_accept_old", "on_accept", "on_udp_send", "on_udp6_send", "on_udp_recv", "on_oom", "read_existing"} {
+	for _, n := range []string{"on_accept_old", "on_accept", "on_udp_send", "on_udp6_send", "on_udp_recv", "on_oom", "read_existing",
+		"on_file_open", "on_path_unlink", "on_unlink", "on_path_rename", "on_rename", "on_path_link", "on_link", "on_path_symlink", "on_symlink"} {
 		optional[n] = spec.Programs[n]
 		delete(spec.Programs, n)
+	}
+	if files.Off {
+		spec.Maps["file_events"].MaxEntries = uint32(os.Getpagesize())
 	}
 	coll, err := ebpf.NewCollection(spec)
 	if err != nil {
 		return nil, fmt.Errorf("chargement des sondes : %w", err)
 	}
 	m := coll.Maps
-	p.objs.bpfMaps = bpfMaps{Events: m["events"], Live: m["live"], Lost: m["lost"], Scratch: m["scratch"], Udp: m["udp"]}
+	p.objs.bpfMaps = bpfMaps{Events: m["events"], Live: m["live"], Lost: m["lost"], Scratch: m["scratch"], Udp: m["udp"],
+		FileConfig: m["file_config"], FileEvents: m["file_events"], FileNames: m["file_names"], FileScratch: m["file_scratch"], FileWait: m["file_wait"]}
 	ok := false
 	defer func() {
 		if !ok {
@@ -176,8 +212,101 @@ func Open() (*Probe, error) {
 	if err != nil {
 		p.miss("connexions ouvertes avant l'agent", err)
 	}
+	if !files.Off {
+		if err := p.openFiles(files, attach); err != nil {
+			return nil, err
+		}
+	}
 	ok = true
 	return p, nil
+}
+
+func (p *Probe) openFiles(c Files, attach func(string) error) error {
+	for bit, l := range map[uint32][]string{1: c.Names, 2: c.Dirs} {
+		for _, n := range l {
+			var k bpfFileName
+			for i := range min(len(n), len(k.S)-1) { // le noyau coupe de même
+				k.S[i] = int8(n[i])
+			}
+			var v uint32
+			p.objs.FileNames.Lookup(&k, &v)
+			if err := p.objs.FileNames.Put(&k, v|bit); err != nil {
+				return fmt.Errorf("fichiers surveillés en lecture : %w", err)
+			}
+		}
+	}
+	conf := bpfFileConf{Self: uint32(os.Getpid())}
+	if c.AllReads {
+		conf.AllReads = 1
+	}
+	if err := p.objs.FileConfig.Put(uint32(0), &conf); err != nil {
+		return err
+	}
+	var err error
+	if p.files, err = ringbuf.NewReader(p.objs.FileEvents); err != nil {
+		return err
+	}
+	if err := attach("on_file_open"); err != nil {
+		p.miss("fichiers ouverts", err)
+	}
+	for _, o := range [][3]string{{"on_unlink", "on_path_unlink", "fichiers supprimés"}, {"on_rename", "on_path_rename", "fichiers renommés"},
+		{"on_link", "on_path_link", "liens physiques créés"}, {"on_symlink", "on_path_symlink", "liens symboliques créés"}} {
+		if err := errors.Join(attach(o[0]), attach(o[1])); err != nil {
+			p.miss(o[2], err)
+		}
+	}
+	return nil
+}
+
+// WakeFiles livre à ReadFile ce qui attend : le noyau ne réveille pas l'agent
+// pour chaque accès.
+func (p *Probe) WakeFiles() {
+	if p.files != nil {
+		p.files.Flush()
+	}
+}
+
+// ReadFile bloque jusqu'à l'accès suivant à un fichier. Il renvoie
+// ringbuf.ErrFlushed quand WakeFiles a tout livré.
+func (p *Probe) ReadFile(rec *ringbuf.Record) (*File, error) {
+	if p.files == nil {
+		return nil, ringbuf.ErrClosed
+	}
+	if err := p.files.ReadInto(rec); err != nil {
+		return nil, err
+	}
+	b := rec.RawSample
+	const head = unsafe.Offsetof(bpfFileEvent{}.Paths)
+	if len(b) < int(head) {
+		return nil, fmt.Errorf("événement fichier de %d octets", len(b))
+	}
+	var e bpfFileEvent
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&e)), head), b)
+	b = b[head:]
+	if int(e.Len1)+int(e.Len2) > len(b) {
+		return nil, errors.New("événement fichier incomplet")
+	}
+	f := &File{Op: FileOp(e.Op), PID: e.Pid, UID: e.Uid, TS: e.Ts, Start: e.Start, Comm: cstr(e.Comm[:]), Path: joinPath(b[:e.Len1], e.Cut1 != 0)}
+	if e.Len2 > 0 {
+		old := b[e.Len1:][:e.Len2]
+		if e.Raw2 != 0 {
+			f.Old = cstr(old)
+		} else {
+			f.Old = joinPath(old, e.Cut2 != 0)
+		}
+	}
+	return f, nil
+}
+
+// joinPath remet dans l'ordre les noms que le noyau donne du fichier vers la racine.
+func joinPath(b []byte, cut bool) string {
+	parts := bytes.Split(bytes.TrimSuffix(b, []byte{0}), []byte{0})
+	slices.Reverse(parts)
+	s := "/" + string(bytes.Join(parts, []byte("/")))
+	if cut {
+		s = "…" + s
+	}
+	return s
 }
 
 func (p *Probe) miss(what string, err error) {
@@ -189,6 +318,9 @@ func (p *Probe) Close() {
 	if p.reader != nil {
 		p.reader.Close()
 	}
+	if p.files != nil {
+		p.files.Close()
+	}
 	for _, l := range p.links {
 		l.Close()
 	}
@@ -198,7 +330,8 @@ func (p *Probe) Close() {
 	if p.seed != nil {
 		p.seed.Close()
 	}
-	for _, m := range []*ebpf.Map{p.objs.Events, p.objs.Live, p.objs.Lost, p.objs.Scratch, p.objs.Udp} {
+	for _, m := range []*ebpf.Map{p.objs.Events, p.objs.Live, p.objs.Lost, p.objs.Scratch, p.objs.Udp,
+		p.objs.FileConfig, p.objs.FileEvents, p.objs.FileNames, p.objs.FileScratch, p.objs.FileWait} {
 		if m != nil {
 			m.Close()
 		}

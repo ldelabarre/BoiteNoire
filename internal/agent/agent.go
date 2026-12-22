@@ -38,12 +38,14 @@ type Config struct {
 	Flush       time.Duration
 	AllowHTTP   bool
 	Version     string
+	Files       FileConfig
 }
 
 const (
 	udpIdle   = 60 * time.Second
 	sampleGap = 10 * time.Second
 	scanGap   = 60 * time.Second
+	wakeGap   = 500 * time.Millisecond // accès aux fichiers
 )
 
 type conn struct {
@@ -81,6 +83,7 @@ type Agent struct {
 	flows    map[proto.Flow]*proto.Flow // clé : les champs d'identité seuls
 	listen   []proto.Listener
 	metrics  []proto.Metric
+	files    *files
 	users    map[uint32]string
 	lost     uint64
 	busy     uint64
@@ -89,7 +92,7 @@ type Agent struct {
 }
 
 func Run(ctx context.Context, cfg Config) error {
-	p, err := probe.Open()
+	p, err := probe.Open(cfg.Files.probe())
 	if err != nil {
 		return err
 	}
@@ -100,7 +103,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	a := &Agent{cfg: cfg, p: p, send: s, epoch: time.Now().UnixMilli(),
 		procs: map[int64]*proto.Proc{}, byPID: map[uint32]int64{}, conns: map[uint64]*conn{}, udp: map[udpKey]*conn{}, listens: map[uint16]bool{},
-		dirtyP: map[int64]*proto.Proc{}, dirtyC: map[int64]*conn{}, flows: map[proto.Flow]*proto.Flow{}, users: map[uint32]string{}}
+		dirtyP: map[int64]*proto.Proc{}, dirtyC: map[int64]*conn{}, flows: map[proto.Flow]*proto.Flow{}, users: map[uint32]string{}, files: newFiles(cfg.Files)}
 	b, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	a.bootID = strings.TrimSpace(string(b))
 	a.setBoot()
@@ -132,12 +135,35 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}()
+	files := make(chan *probe.File, 8192)
+	go func() {
+		var rec ringbuf.Record
+		for {
+			e, err := p.ReadFile(&rec)
+			if errors.Is(err, ringbuf.ErrClosed) {
+				return
+			}
+			if errors.Is(err, ringbuf.ErrFlushed) {
+				continue
+			}
+			if err != nil {
+				log.Printf("lecture d'un accès à un fichier : %v", err)
+				continue
+			}
+			select {
+			case files <- e:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	done := make(chan struct{})
 	go func() { s.run(ctx); close(done) }()
 	log.Printf("collecte en cours sur %s (%s), envoi vers %s", a.host.Name, a.host.Kernel, cfg.Server)
 
-	flush, sample := time.NewTicker(cfg.Flush), time.NewTicker(sampleGap)
+	flush, sample, wake := time.NewTicker(cfg.Flush), time.NewTicker(sampleGap), time.NewTicker(wakeGap)
 	defer flush.Stop()
+	defer wake.Stop()
 	defer sample.Stop()
 	a.flush()
 	for {
@@ -147,6 +173,12 @@ func Run(ctx context.Context, cfg Config) error {
 			if len(a.dirtyP)+len(a.dirtyC) > 20000 {
 				a.flush()
 			}
+		case e := <-files:
+			if a.file(e); len(a.files.dirty) > 20000 {
+				a.flush()
+			}
+		case <-wake.C:
+			p.WakeFiles()
 		case <-sample.C:
 			a.setBoot()
 			a.sample()
@@ -511,7 +543,7 @@ func (a *Agent) scanNet() {
 		}
 	}
 	a.listens = ports
-	h := proto.Host{OS: osName(), CPUs: runtime.NumCPU(), Boot: a.boot, Agent: a.cfg.Version, Missing: a.p.Missing}
+	h := proto.Host{OS: osName(), CPUs: runtime.NumCPU(), Boot: a.boot, Agent: a.cfg.Version, Missing: a.p.Missing, Files: a.cfg.Files.mode()}
 	h.Name, _ = os.Hostname()
 	var u unix.Utsname
 	unix.Uname(&u)
@@ -663,5 +695,13 @@ func (a *Agent) flush() {
 			out()
 		}
 	}
+	for r := range a.files.dirty {
+		b.Files = append(b.Files, *r)
+		delete(a.files.dirty, r)
+		if len(b.Files) >= maxRecords {
+			out()
+		}
+	}
+	a.files.turn(now)
 	out() // même vide : le serveur voit que la machine est là
 }

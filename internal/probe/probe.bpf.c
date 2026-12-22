@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 //
 // Sondes eBPF de Boîte noire : cycle de vie des processus, connexions TCP,
-// échanges UDP. Aucune sonde TCP n'est posée sur le chemin des données : les
+// échanges UDP, accès aux fichiers. Aucune sonde TCP n'est posée sur le chemin des données : les
 // octets sont lus dans tcp_sock à la fermeture et par un itérateur.
 //
 // Les structures du noyau sont déclarées a minima ; CO-RE replace chaque champ
@@ -48,8 +48,14 @@ struct sock_common {
 	struct in6_addr skc_v6_rcv_saddr;
 	possible_net_t skc_net;
 } KERN;
-struct inode { unsigned long i_ino; } KERN;
-struct file { struct inode *f_inode; } KERN;
+struct super_block { unsigned long s_magic; } KERN;
+struct inode { unsigned long i_ino; unsigned short i_mode; struct super_block *i_sb; } KERN;
+struct qstr { const unsigned char *name; } KERN;
+struct dentry { struct dentry *d_parent; struct qstr d_name; struct inode *d_inode; } KERN;
+struct vfsmount { struct dentry *mnt_root; } KERN;
+struct mount { struct mount *mnt_parent; struct dentry *mnt_mountpoint; struct vfsmount mnt; } KERN;
+struct path { struct vfsmount *mnt; struct dentry *dentry; } KERN;
+struct file { struct inode *f_inode; unsigned int f_mode; unsigned int f_flags; struct path f_path; } KERN;
 struct socket { struct file *file; } KERN;
 struct sock {
 	struct sock_common __sk_common;
@@ -167,6 +173,30 @@ struct udp_val {
 	__u32 pad;
 };
 
+// Un accès à un fichier. paths contient les noms du fichier vers la racine,
+// chacun terminé par un octet nul : d'abord path, puis old (len1, len2 octets).
+#define PATHS_LEN 4096
+struct file_event {
+	__u32 op;
+	__u32 pid;
+	__u64 ts;
+	__u64 start;
+	__u32 uid;
+	__u16 len1;
+	__u16 len2;
+	__u8 cut1; // chemin trop long : il manque le début
+	__u8 cut2;
+	__u8 raw2; // old est un texte tel quel (cible d'un lien symbolique)
+	__u8 pad;
+	__u32 pos; // fin de ce qui est écrit dans paths
+	char comm[COMM_LEN];
+	char paths[PATHS_LEN];
+};
+#define NAME_KEY 64
+struct file_name { char s[NAME_KEY]; };
+struct file_conf { __u32 self; __u32 all_reads; };
+
+const struct file_event *unused5 __attribute__((unused));
 const struct proc_event *unused1 __attribute__((unused));
 const struct conn_event *unused2 __attribute__((unused));
 const struct conn_bytes *unused3 __attribute__((unused));
@@ -560,6 +590,321 @@ int BPF_PROG(on_udp_recv, struct sock *sk, struct sk_buff *skb, int len)
 	bpf_probe_read_kernel(&port, 2, head + BPF_CORE_READ(skb, transport_header));
 	k.rport = bpf_ntohs(port);
 	udp_add(&k, laddr, 0, len);
+	return 0;
+}
+
+// ---- fichiers ----
+//
+// Un noyau ouvre des milliers de fichiers par seconde : le tri se fait ici.
+// Seules partent les ouvertures en écriture et les lectures de fichiers dont le
+// nom, ou celui du dossier, est surveillé ; l'agent vérifie le chemin complet.
+
+enum file_op { F_READ = 1, F_WRITE, F_CREATE, F_RENAME, F_DELETE };
+
+#define FMODE_WRITE 0x2
+#define FMODE_CREATED 0x100000
+#define FMODE_NOACCOUNT 0x20000000 // ouverture interne d'overlayfs, déjà vue
+#define O_TMPFILE_BIT 020000000
+#define S_IFMT 0170000
+#define S_IFREG 0100000
+#define S_IFLNK 0120000
+#define S_IFDIR 0040000
+#define PROC_MAGIC 0x9fa0
+
+// À part : une rafale de fichiers ne doit pas faire perdre des processus.
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 8 << 20);
+} file_events SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct file_conf);
+} file_config SEC(".maps");
+
+// Noms surveillés en lecture. Valeur : 1 pour un fichier, 2 pour un dossier.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1024);
+	__type(key, struct file_name);
+	__type(value, __u32);
+} file_names SEC(".maps");
+
+// Les fonctions security_path_* connaissent le point de montage mais passent
+// avant le contrôle des droits ; security_inode_* passent après, sans le
+// connaître. La première note, la seconde envoie.
+struct file_pending { __u64 mnt; __u64 dentry; };
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 8192);
+	__type(key, __u64);
+	__type(value, struct file_pending);
+} file_wait SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, struct file_event);
+} file_scratch SEC(".maps");
+
+// bound garde la valeur dans le registre que le vérificateur vient de borner.
+#define bound(v) asm volatile("" : "+r"(v))
+
+#define PATH_DEPTH 40
+// walk ajoute à e->paths les noms de d jusqu'à la racine, à travers les
+// montages ; *cut dit s'il en manque. La position reste en mémoire : dans un
+// registre, le vérificateur en suivrait chaque valeur possible.
+static __always_inline void walk(struct file_event *e, __u32 max, struct dentry *d, struct vfsmount *mnt, __u8 *cut)
+{
+	struct mount *m = (void *)mnt - bpf_core_field_offset(struct mount, mnt);
+	*cut = 1;
+	for (int i = 0; i < PATH_DEPTH; i++) {
+		struct dentry *up = BPF_CORE_READ(d, d_parent);
+		if (d == up || d == BPF_CORE_READ(m, mnt.mnt_root)) {
+			struct mount *pm = BPF_CORE_READ(m, mnt_parent);
+			if (pm == m || !pm) {
+				*cut = 0;
+				return;
+			}
+			d = BPF_CORE_READ(m, mnt_mountpoint);
+			m = pm;
+			continue;
+		}
+		__u64 off = *(volatile __u32 *)&e->pos;
+		bound(off);
+		if (off > max - 256)
+			return;
+		long n = bpf_probe_read_kernel_str(e->paths + off, 256, BPF_CORE_READ(d, d_name.name));
+		if (n <= 0)
+			return;
+		*(volatile __u32 *)&e->pos = off + n;
+		d = up;
+	}
+}
+
+static __always_inline struct file_event *file_event(__u32 op)
+{
+	__u32 z = 0;
+	struct file_event *e = bpf_map_lookup_elem(&file_scratch, &z);
+	if (!e)
+		return 0;
+	struct task_struct *t = (void *)bpf_get_current_task();
+	e->op = op;
+	e->pid = bpf_get_current_pid_tgid() >> 32;
+	e->ts = bpf_ktime_get_boot_ns();
+	e->start = BPF_CORE_READ(t, group_leader, start_boottime);
+	e->uid = (__u32)bpf_get_current_uid_gid();
+	e->len1 = e->len2 = 0;
+	e->pos = 0;
+	e->cut1 = e->cut2 = e->raw2 = 0;
+	BPF_CORE_READ_STR_INTO(&e->comm, t, group_leader, comm);
+	return e;
+}
+
+static __always_inline void file_emit(struct file_event *e)
+{
+	__u64 len = *(volatile __u32 *)&e->pos;
+	bound(len);
+	if (len > PATHS_LEN || !e->len1) // sans nom : memfd
+		return;
+	// Réveiller l'agent à chaque accès coûterait plus que l'accès : il vide le
+	// tampon à son rythme, ou plus tôt si un quart est plein.
+	__u64 flags = bpf_ringbuf_query(&file_events, BPF_RB_AVAIL_DATA) > (2 << 20) ? BPF_RB_FORCE_WAKEUP : BPF_RB_NO_WAKEUP;
+	if (bpf_ringbuf_output(&file_events, e, __builtin_offsetof(struct file_event, paths) + len, flags) != 0) {
+		__u32 z = 0;
+		__u64 *n = bpf_map_lookup_elem(&lost, &z);
+		if (n)
+			__sync_fetch_and_add(n, 1);
+	}
+}
+
+static __always_inline struct file_conf *file_conf(void)
+{
+	__u32 z = 0;
+	struct file_conf *c = bpf_map_lookup_elem(&file_config, &z);
+	// Les fichiers de l'agent lui-même : les suivre en créerait d'autres.
+	return c && c->self != bpf_get_current_pid_tgid() >> 32 ? c : 0;
+}
+
+// Les réglages que le noyau expose en fichiers ne sont pas des fichiers. /proc
+// passe quand même : l'agent y garde /proc/sys.
+static __always_inline int unreal(unsigned long magic)
+{
+	switch (magic) {
+	case 0x62656572: // sysfs
+	case 0x63677270: // cgroup2
+	case 0x27e0eb: // cgroup
+	case 0x64626720: // debugfs
+	case 0x74726163: // tracefs
+	case 0x73636673: // securityfs
+	case 0xcafe4a11: // bpf
+		return 1;
+	}
+	return 0;
+}
+
+static __always_inline int named(struct dentry *d, __u32 bit)
+{
+	struct file_name k = {};
+	bpf_probe_read_kernel_str(k.s, sizeof(k.s), BPF_CORE_READ(d, d_name.name));
+	__u32 *v = bpf_map_lookup_elem(&file_names, &k);
+	return v && *v & bit;
+}
+
+SEC("fexit/security_file_open")
+int BPF_PROG(on_file_open, struct file *file, int ret)
+{
+	struct inode *ino = file->f_inode;
+	if (ret != 0 || (ino->i_mode & S_IFMT) != S_IFREG)
+		return 0;
+	unsigned int mode = file->f_mode;
+	if (mode & FMODE_NOACCOUNT)
+		return 0;
+	struct file_conf *c = file_conf();
+	if (!c)
+		return 0;
+	unsigned long magic = ino->i_sb->s_magic;
+	struct dentry *d = file->f_path.dentry;
+	__u32 op = F_READ;
+	if (mode & FMODE_WRITE) {
+		op = mode & FMODE_CREATED ? F_CREATE : F_WRITE;
+		if (file->f_flags & O_TMPFILE_BIT)
+			return 0; // sans nom
+	} else if (mode & FMODE_CREATED) {
+		op = F_CREATE;
+	} else if (!(c->all_reads && magic != PROC_MAGIC) && !named(d, 1) && !named(BPF_CORE_READ(d, d_parent), 2)) {
+		return 0;
+	}
+	if (unreal(magic))
+		return 0;
+	struct file_event *e = file_event(op);
+	if (!e)
+		return 0;
+	walk(e, PATHS_LEN, d, file->f_path.mnt, &e->cut1);
+	e->len1 = e->pos;
+	file_emit(e);
+	return 0;
+}
+
+static __always_inline int file_note(const struct path *dir, struct dentry *d)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct file_pending p = {.mnt = (__u64)BPF_CORE_READ(dir, mnt), .dentry = (__u64)d};
+	bpf_map_update_elem(&file_wait, &id, &p, BPF_ANY);
+	return 0;
+}
+
+// file_noted renvoie le montage noté pour d, une seule fois : overlayfs refait
+// l'opération sur ses propres couches dans le même appel.
+static __always_inline struct vfsmount *file_noted(struct dentry *d)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct file_pending *p = bpf_map_lookup_elem(&file_wait, &id);
+	if (!p || p->dentry != (__u64)d)
+		return 0;
+	struct vfsmount *m = (void *)p->mnt;
+	bpf_map_delete_elem(&file_wait, &id);
+	return file_conf() ? m : 0;
+}
+
+static __always_inline int kept(struct inode *ino, int dirs)
+{
+	unsigned short t = BPF_CORE_READ(ino, i_mode) & S_IFMT;
+	return (t == S_IFREG || t == S_IFLNK || (dirs && t == S_IFDIR)) && !unreal(BPF_CORE_READ(ino, i_sb, s_magic));
+}
+
+static __always_inline int file_moved(__u32 op, struct dentry *from, struct dentry *to)
+{
+	struct vfsmount *m = file_noted(from);
+	if (!m || !kept(BPF_CORE_READ(from, d_inode), op == F_RENAME))
+		return 0;
+	struct file_event *e = file_event(op);
+	if (!e)
+		return 0;
+	walk(e, PATHS_LEN / 2, to, m, &e->cut1);
+	e->len1 = e->pos;
+	walk(e, PATHS_LEN, from, m, &e->cut2);
+	e->len2 = e->pos - e->len1;
+	file_emit(e);
+	return 0;
+}
+
+SEC("fentry/security_path_unlink")
+int BPF_PROG(on_path_unlink, const struct path *dir, struct dentry *d)
+{
+	return file_note(dir, d);
+}
+
+SEC("fexit/security_inode_unlink")
+int BPF_PROG(on_unlink, struct inode *dir, struct dentry *d, int ret)
+{
+	struct vfsmount *m = ret ? 0 : file_noted(d);
+	if (!m || !kept(BPF_CORE_READ(d, d_inode), 0))
+		return 0;
+	struct file_event *e = file_event(F_DELETE);
+	if (!e)
+		return 0;
+	walk(e, PATHS_LEN, d, m, &e->cut1);
+	e->len1 = e->pos;
+	file_emit(e);
+	return 0;
+}
+
+SEC("fentry/security_path_rename")
+int BPF_PROG(on_path_rename, const struct path *old_dir, struct dentry *old)
+{
+	return file_note(old_dir, old);
+}
+
+SEC("fexit/security_inode_rename")
+int BPF_PROG(on_rename, struct inode *old_dir, struct dentry *old, struct inode *new_dir, struct dentry *new, unsigned int flags, int ret)
+{
+	return ret ? 0 : file_moved(F_RENAME, old, new);
+}
+
+SEC("fentry/security_path_link")
+int BPF_PROG(on_path_link, struct dentry *old, const struct path *dir)
+{
+	return file_note(dir, old);
+}
+
+SEC("fexit/security_inode_link")
+int BPF_PROG(on_link, struct dentry *old, struct inode *dir, struct dentry *new, int ret)
+{
+	return ret ? 0 : file_moved(F_CREATE, old, new);
+}
+
+SEC("fentry/security_path_symlink")
+int BPF_PROG(on_path_symlink, const struct path *dir, struct dentry *d)
+{
+	return file_note(dir, d);
+}
+
+SEC("fexit/security_inode_symlink")
+int BPF_PROG(on_symlink, struct inode *dir, struct dentry *d, const char *target, int ret)
+{
+	struct vfsmount *m = ret ? 0 : file_noted(d);
+	if (!m || unreal(BPF_CORE_READ(dir, i_sb, s_magic)))
+		return 0;
+	struct file_event *e = file_event(F_CREATE);
+	if (!e)
+		return 0;
+	walk(e, PATHS_LEN / 2, d, m, &e->cut1);
+	__u64 n = *(volatile __u32 *)&e->pos;
+	e->len1 = n;
+	e->raw2 = 1;
+	bound(n);
+	if (n > PATHS_LEN / 2)
+		return 0;
+	long t = bpf_probe_read_kernel_str(e->paths + n, PATHS_LEN / 2, target);
+	if (t > 0) {
+		e->len2 = t;
+		e->pos = n + t;
+	}
+	file_emit(e);
 	return 0;
 }
 

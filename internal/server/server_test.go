@@ -3,9 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -123,6 +125,79 @@ func TestSearchAndPeer(t *testing.T) {
 	f.Q, f.Peer = "", 2
 	if n, l, err := s.Conns(context.Background(), f); err != nil || n != 1 || l[0].Peer != 2 {
 		t.Errorf("distant : %d %v %v", n, l, err)
+	}
+}
+
+func TestFiles(t *testing.T) {
+	s, _ := newStore(t, "a")
+	b := batch("1", "m")
+	b.Host.Files = "writes"
+	b.Files = []proto.File{
+		{ID: 1, Proc: 5, Comm: "vi", User: "luis", Op: "write", Path: "/etc/hosts", Start: t0, End: t0 + 1000, Count: 2},
+		{ID: 2, Proc: 5, Comm: "vi", User: "luis", Op: "read", Path: "/etc/shadow", Start: t0 - 90000, End: t0 + 1, Count: 1},
+		{ID: 3, Proc: 6, Comm: "mv", User: "root", Op: "rename", Path: "/b", Old: "/a_1", Start: t0 - 90000, End: t0 - 80000, Count: 1},
+	}
+	b.Procs = []proto.Proc{{ID: 5, PID: 5, Start: t0}}
+	ingest(t, s, 1, b)
+	c := batch("2", "m")
+	c.Host.Files = "writes"
+	c.Files = []proto.File{{ID: 1, Proc: 5, Comm: "vi", User: "luis", Op: "write", Path: "/etc/hosts", Start: t0, End: t0 + 5000, Count: 9}}
+	ingest(t, s, 1, c)
+	for _, x := range []struct {
+		q, kind string
+		from    int64
+		want    []int64
+	}{{"", "", t0, []int64{1, 2}}, {"", "mods", t0, []int64{1}}, {"", "read", t0, []int64{2}}, {"a_1", "", t0 - 85000, []int64{3}}, {"HOSTS luis", "", t0, []int64{1}}, {"", "", t0 + 4000, []int64{1}}} {
+		n, l, err := s.Files(context.Background(), Filter{Host: 1, From: x.from, To: t0 + 60000, Q: x.q, Kind: x.kind, Limit: 10})
+		var ids []int64
+		for _, f := range l {
+			ids = append(ids, f.ID)
+		}
+		if err != nil || int(n) != len(x.want) || !slices.Equal(ids, x.want) {
+			t.Errorf("%+v : %d %v %v", x, n, ids, err)
+		}
+	}
+	d, err := s.Proc(context.Background(), 1, 5)
+	if err != nil || len(d.Files) != 2 || d.Files[0].Count != 9 || d.Files[0].End != t0+5000 {
+		t.Errorf("%+v %v", d, err)
+	}
+	if h, _ := s.Hosts(context.Background()); h[0].Files != "writes" {
+		t.Errorf("%+v", h[0])
+	}
+	if err := s.Expire(context.Background(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, _ := s.Files(context.Background(), Filter{Host: 1, From: t0, To: t0 + 60000}); n != 0 {
+		t.Errorf("%d accès gardés après expiration", n)
+	}
+}
+
+// Une base d'avant la collecte des fichiers doit s'ouvrir et garder ses données.
+func TestOldDatabase(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddHost("a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.Exec(`DROP TABLE files; ALTER TABLE hosts DROP COLUMN files`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	for range 2 {
+		if s, err = OpenStore(dir); err != nil {
+			t.Fatal(err)
+		}
+		h, err := s.Hosts(context.Background())
+		if err != nil || len(h) != 1 || h[0].Files != "" {
+			t.Errorf("%+v %v", h, err)
+		}
+		b := batch(rand.Text(), "m") // d'un ancien agent
+		b.Procs = []proto.Proc{{ID: 5, PID: 5, Start: t0}}
+		ingest(t, s, 1, b)
+		s.Close()
 	}
 }
 

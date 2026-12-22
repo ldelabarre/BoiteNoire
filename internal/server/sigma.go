@@ -193,6 +193,7 @@ type SigmaHit struct {
 	Total int64  `json:"total"`
 	Procs []Proc `json:"procs,omitempty"` // les plus récents
 	Conns []Conn `json:"conns,omitempty"`
+	Files []File `json:"files,omitempty"`
 
 	skip *Origin // ligne à ne pas compter
 }
@@ -222,11 +223,12 @@ type SigmaRun struct {
 	Rules int         `json:"rules"` // exécutées
 	Procs int64       `json:"procs"` // examinés
 	Conns int64       `json:"conns"`
+	Files int64       `json:"files"`
 	Hits  []*SigmaHit `json:"hits"`
 }
 
 // RunSigma évalue des règles sur les programmes et les connexions présents sur
-// une machine pendant la période.
+// une machine pendant la période, et sur les accès aux fichiers.
 func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64) (*SigmaRun, error) {
 	all, err := s.SigmaRules(ctx)
 	if err != nil {
@@ -317,6 +319,49 @@ func (s *Store) runSigma(ctx context.Context, host, from, to int64, rules []Sigm
 			for _, r := range l {
 				if r.Match(ev) {
 					hits[r.ID].conn(c)
+				}
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if len(by[sigma.Files])+len(by[sigma.Path]) > 0 {
+		w, a := f.whereFiles()
+		rows, err := s.r.QueryContext(ctx, `SELECT `+"f."+strings.ReplaceAll(fileCols, ",", ",f.")+`, q.exe, q.cmd
+			FROM (SELECT * FROM files `+w+`) f LEFT JOIN procs q ON q.host=f.host AND q.id=f.proc ORDER BY f.start DESC`, a...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var f File
+			var exe, cmd sql.NullString
+			if err := rows.Scan(append(f.dest(), &exe, &cmd)...); err != nil {
+				return nil, err
+			}
+			run.Files++
+			e := &sigma.File{Proc: sigma.Proc{Image: exe.String, Command: cmd.String, User: f.User, PID: f.PID}, Op: f.Op, Path: f.Path, Old: f.Old}
+			test := func(r *SigmaRule, evs ...*sigma.Event) {
+				if slices.ContainsFunc(evs, r.Match) {
+					h := hits[r.ID]
+					if h.Total++; len(h.Files) < hitMax {
+						h.Files = append(h.Files, f)
+					}
+				}
+			}
+			if l := by[sigma.Files]; len(l) > 0 {
+				ev := sigma.FileEvent(e)
+				for i := range l {
+					if slices.Contains(l[i].Ops, f.Op) {
+						test(&l[i], ev)
+					}
+				}
+			}
+			if l := by[sigma.Path]; len(l) > 0 {
+				evs := sigma.PathEvents(e)
+				for i := range l {
+					test(&l[i], evs...)
 				}
 			}
 		}

@@ -128,7 +128,11 @@ func TestUncollectedFields(t *testing.T) {
 		{network, "s:\n    DestinationHostname: x\ncondition: s", None, "DestinationHostname"},
 		{auditd, "s:\n    type: EXECVE\n    a0: a\ncondition: s", Full, ""},
 		{auditd, "s:\n    type: SYSCALL\n    a0: a\ncondition: s", None, ""},
-		{"category: file_event", "s:\n    TargetFilename: /etc/x\ncondition: s", None, ""},
+		{"category: file_event", "s:\n    TargetFilename: /etc/x\ncondition: s", Full, ""},
+		{"category: file_event", "s:\n    Contents: x\ncondition: s", None, "Contents"},
+		{"category: file_access", "s:\n    TargetFilename: /etc/x\ncondition: s", Partial, "les lectures que l'agent ne suit pas"},
+		{auditd, "s:\n    type: PATH\n    name: /etc/x\ncondition: s", Full, ""},
+		{auditd, "s:\n    type: PATH\n    inode: 3\ncondition: s", None, "inode"},
 		{"service: sshd", "k:\n    - Failed\ncondition: k", None, ""},
 		{process, "s:\n    Image|expand: '%x%'\ncondition: s", None, ""},
 		{process, "s:\n    Image|re: '(?=a)'\ncondition: s", None, ""},
@@ -142,6 +146,24 @@ func TestUncollectedFields(t *testing.T) {
 	r := rule(t, process, "s:\n    Image: a\nf:\n    CurrentDirectory: /tmp\n    User: root\ncondition: s and not f")
 	if !r.Match(ProcessEvent(&Proc{Image: "a", User: "x"})) || r.Match(ProcessEvent(&Proc{Image: "a", User: "root"})) {
 		t.Error("le filtre incertain doit écarter root, et lui seul")
+	}
+}
+
+func TestFiles(t *testing.T) {
+	create := &File{Proc: Proc{Image: "/usr/bin/vi"}, Op: "create", Path: "/etc/cron.d/x", Old: "/cible"}
+	rename := &File{Op: "rename", Path: "/etc/cron.d/x", Old: "/tmp/x"}
+	r := rule(t, "category: file_event", "s:\n    TargetFilename|startswith: /etc/cron.d/\n    Image|endswith: /vi\ncondition: s")
+	if !r.Match(FileEvent(create)) || r.Match(FileEvent(rename)) || !slices.Contains(r.Ops, "rename") || slices.Contains(r.Ops, "delete") {
+		t.Errorf("file_event : %v", r.Ops)
+	}
+	r = rule(t, "category: file_rename", "s:\n    SourceFilename|startswith: /\ncondition: s")
+	if r.Match(FileEvent(create)) || !r.Match(FileEvent(rename)) {
+		t.Error("SourceFilename est l'ancien nom d'un fichier renommé, et rien d'autre")
+	}
+	r = rule(t, auditd, "s:\n    type: PATH\n    name|startswith: /tmp/\n    nametype: DELETE\ncondition: s")
+	match := func(f *File) bool { return slices.ContainsFunc(PathEvents(f), r.Match) }
+	if r.Kind != Path || match(create) || !match(rename) {
+		t.Error("un renommage doit supprimer l'ancien nom")
 	}
 }
 
