@@ -14,26 +14,26 @@ import (
 	"time"
 )
 
-// AI est un modèle de langage servi par llama.cpp, ou par tout serveur qui
-// parle le même protocole (celui d'OpenAI).
+// AI is a language model served by llama.cpp, or by any server that speaks the
+// same protocol (OpenAI's).
 type AI struct {
 	url, model, key string
 	wait            time.Duration
 	client          *http.Client
 }
 
-// NewAI prépare l'accès au modèle, sans le contacter. Sans adresse, il n'y a
-// pas d'IA et le résultat est nil.
+// NewAI prepares access to the model, without contacting it. With no URL, there
+// is no AI and the result is nil.
 func NewAI(addr, model, key string, wait time.Duration) (*AI, error) {
 	if addr = strings.TrimSpace(addr); addr == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(addr)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-		return nil, errors.New("adresse invalide, il faut par exemple http://127.0.0.1:8080")
+		return nil, errors.New("invalid URL, expected something like http://127.0.0.1:8080")
 	}
 	if wait <= 0 {
-		return nil, errors.New("BN_AI_TIMEOUT doit être positif")
+		return nil, errors.New("BN_AI_TIMEOUT must be positive")
 	}
 	p := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/chat/completions")
 	if !strings.HasSuffix(p, "/v1") {
@@ -41,18 +41,18 @@ func NewAI(addr, model, key string, wait time.Duration) (*AI, error) {
 	}
 	u.Path, u.RawQuery, u.Fragment = p+"/chat/completions", "", ""
 	return &AI{url: u.String(), model: strings.TrimSpace(model), key: key, wait: wait,
-		// Ni relais ni redirection : les commandes ne vont qu'à l'adresse choisie.
+		// No proxy, no redirect: commands only go to the chosen URL.
 		client: &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
-// name est le nom à afficher ; vide s'il n'y a pas d'IA.
+// name is the name to display; empty if there is no AI.
 func (a *AI) name() string {
 	switch {
 	case a == nil:
 		return ""
 	case a.model == "":
-		return "modèle local"
+		return "local model"
 	}
 	return a.model
 }
@@ -62,12 +62,12 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// ask pose une question et range dans out la réponse, un objet JSON conforme
-// au schéma. Le texte de la réponse est renvoyé aussi.
+// ask sends a question and stores the answer in out, a JSON object that matches
+// the schema. The text of the answer is returned too.
 func (a *AI) ask(ctx context.Context, msgs []message, schema map[string]any, out any) (string, error) {
 	req := map[string]any{"messages": msgs, "temperature": 0.2, "max_tokens": 8192, "stream": false,
-		"response_format": map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "regle", "strict": true, "schema": schema}},
-		// Qwen et d'autres raisonnent longuement avant de répondre, sauf demande contraire.
+		"response_format": map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "rule", "strict": true, "schema": schema}},
+		// Qwen and others reason at length before answering, unless told otherwise.
 		"chat_template_kwargs": map[string]any{"enable_thinking": false}}
 	if a.model != "" {
 		req["model"] = a.model
@@ -89,14 +89,14 @@ func (a *AI) ask(ctx context.Context, msgs []message, schema map[string]any, out
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("le modèle est injoignable (%w). Vérifiez que llama.cpp est démarré et que BN_AI_URL est juste", err)
+		return "", fmt.Errorf("the model is unreachable (%w). Check that llama.cpp is running and that BN_AI_URL is correct", err)
 	}
 	defer resp.Body.Close()
 	if b, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20)); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("réponse du modèle interrompue : %w", err)
+		return "", fmt.Errorf("the model's response was interrupted: %w", err)
 	}
 	var in struct {
 		Choices []struct {
@@ -108,23 +108,23 @@ func (a *AI) ask(ctx context.Context, msgs []message, schema map[string]any, out
 	bad := json.Unmarshal(b, &in)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
-		return "", errors.New("llama.cpp demande une clé : renseignez BN_AI_KEY")
+		return "", errors.New("llama.cpp requires a key: set BN_AI_KEY")
 	case resp.StatusCode == http.StatusServiceUnavailable:
-		return "", errors.New("llama.cpp charge encore le modèle, réessayez dans un instant")
+		return "", errors.New("llama.cpp is still loading the model, try again in a moment")
 	case resp.StatusCode != http.StatusOK:
 		why := in.Error.Message
 		if why == "" {
-			why = "vérifiez BN_AI_URL"
+			why = "check BN_AI_URL"
 		}
-		return "", fmt.Errorf("llama.cpp a répondu « %s » : %s", resp.Status, cut(why, 500))
+		return "", fmt.Errorf("llama.cpp answered %q: %s", resp.Status, cut(why, 500))
 	case bad != nil || len(in.Choices) == 0:
-		return "", errors.New("réponse illisible : BN_AI_URL ne mène pas à un serveur llama.cpp")
+		return "", errors.New("unreadable response: BN_AI_URL does not point to a llama.cpp server")
 	}
 	c := in.Choices[0]
 	if c.FinishReason == "length" {
-		return "", errors.New("le modèle s'est arrêté avant la fin de sa réponse, faute de place : augmentez son contexte (option -c de llama.cpp)")
+		return "", errors.New("the model ran out of room before the end of its answer: increase its context size (llama.cpp option -c)")
 	}
-	// Un modèle qui raisonne quand même, ou qui emballe sa réponse.
+	// A model that reasons anyway, or that wraps its answer.
 	s := c.Message.Content
 	if i := strings.LastIndex(s, "</think>"); i >= 0 {
 		s = s[i:]
@@ -136,9 +136,9 @@ func (a *AI) ask(ctx context.Context, msgs []message, schema map[string]any, out
 	return s[i : j+1], nil
 }
 
-var errBadAnswer = errors.New("le modèle n'a pas répondu dans la forme demandée : réessayez, ou essayez un autre modèle")
+var errBadAnswer = errors.New("the model did not answer in the requested format: retry, or try another model")
 
-// cut raccourcit un texte à n caractères.
+// cut shortens a text to n characters.
 func cut(s string, n int) string {
 	if r := []rune(s); len(r) > n {
 		return string(r[:n]) + "…"

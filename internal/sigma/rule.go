@@ -1,10 +1,10 @@
-// Package sigma lit des règles de détection Sigma et les évalue sur ce que les
-// agents collectent.
+// Package sigma reads Sigma detection rules and evaluates them against what the
+// agents collect.
 //
-// Une règle peut citer des champs que Boîte noire ne collecte pas. Leur valeur
-// est alors « inconnue », ni vraie ni fausse, et le calcul se fait en logique à
-// trois valeurs : une règle qui ne peut jamais être vraie est déclarée non
-// applicable au lieu de paraître sans résultat.
+// A rule can refer to fields that Boîte noire does not collect. Their value is
+// then "unknown", neither true nor false, and evaluation uses three-valued
+// logic: a rule that can never be true is reported as not applicable instead of
+// appearing to have no matches.
 package sigma
 
 import (
@@ -21,19 +21,19 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Kind est la source d'événements qu'une règle examine.
+// Kind is the event source that a rule examines.
 type Kind string
 
 const (
-	Process Kind = "process" // lancement d'un programme
-	Network Kind = "network" // connexion
-	Execve  Kind = "execve"  // lancement, vu comme un enregistrement EXECVE d'auditd
-	Files   Kind = "file"    // accès à un fichier ; Rule.Ops dit lesquels
-	Path    Kind = "path"    // accès à un fichier, vu comme un enregistrement PATH d'auditd
+	Process Kind = "process" // program launch
+	Network Kind = "network" // connection
+	Execve  Kind = "execve"  // program launch, seen as an auditd EXECVE record
+	Files   Kind = "file"    // file access; Rule.Ops says which ones
+	Path    Kind = "path"    // file access, seen as an auditd PATH record
 )
 
-// fileOps donne, pour chaque source de règles sur les fichiers, les accès
-// qu'elle examine. file_event est, comme dans Sysmon, un fichier créé ou réécrit.
+// fileOps gives, for each source of file rules, the accesses it examines.
+// file_event is, as in Sysmon, a file created or overwritten.
 var fileOps = map[string][]string{
 	"file_event":  {"create", "write", "rename"},
 	"file_change": {"write"},
@@ -42,12 +42,12 @@ var fileOps = map[string][]string{
 	"file_access": {"read", "write"},
 }
 
-// Support dit dans quelle mesure une règle s'applique aux données collectées.
+// Support says to what extent a rule applies to the collected data.
 type Support string
 
 const (
 	Full    Support = "full"
-	Partial Support = "partial" // des champs manquent, mais elle peut aboutir
+	Partial Support = "partial" // some fields are missing, but it can still match
 	None    Support = "none"
 )
 
@@ -62,23 +62,23 @@ type Rule struct {
 	References     []string `json:"references"`
 	Tags           []string `json:"tags"`
 	FalsePositives []string `json:"falsePositives"`
-	Source         string   `json:"source"` // logsource, tel qu'écrit dans la règle
+	Source         string   `json:"source"` // logsource, as written in the rule
 	Kind           Kind     `json:"kind"`
 	Support        Support  `json:"support"`
-	Missing        []string `json:"missing"` // champs cités mais pas collectés
-	Reason         string   `json:"reason"`  // pourquoi elle n'est pas applicable
+	Missing        []string `json:"missing"` // fields referred to but not collected
+	Reason         string   `json:"reason"`  // why it is not applicable
 
-	Ops []string `json:"-"` // Files : accès examinés
+	Ops []string `json:"-"` // Files: accesses examined
 
 	cond node
 }
 
 const titleUID = "titre-"
 
-// ErrOther marque une règle correcte qui vise un autre système que Linux.
-var ErrOther = errors.New("règle pour un autre système")
+// ErrOther marks a correct rule that targets a system other than Linux.
+var ErrOther = errors.New("rule for another system")
 
-// texts accepte une valeur seule ou une liste, comme le font les règles.
+// texts accepts a single value or a list, as rules do.
 type texts []string
 
 func (t *texts) UnmarshalYAML(n *yaml.Node) error {
@@ -108,7 +108,7 @@ type file struct {
 	Detection      yaml.Node
 }
 
-// Split sépare les règles d'un même fichier YAML.
+// Split separates the rules of a single YAML file.
 func Split(src []byte) ([][]byte, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(src))
 	var docs [][]byte
@@ -118,14 +118,14 @@ func Split(src []byte) ([][]byte, error) {
 		if err := dec.Decode(&n); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("YAML illisible : %w", err)
+			return nil, fmt.Errorf("unreadable YAML: %w", err)
 		}
 		if len(n.Content) > 0 && n.Content[0].Tag != "!!null" {
 			nodes = append(nodes, &n)
 		}
 	}
 	if len(nodes) == 1 {
-		return [][]byte{src}, nil // garde la mise en forme d'origine
+		return [][]byte{src}, nil // keeps the original formatting
 	}
 	for _, n := range nodes {
 		b, err := yaml.Marshal(n)
@@ -137,24 +137,24 @@ func Split(src []byte) ([][]byte, error) {
 	return docs, nil
 }
 
-// Parse lit une règle. Une erreur signifie qu'elle est mal formée ou vise un
-// autre système ; une règle valable mais inapplicable est renvoyée avec sa Reason.
+// Parse reads a rule. An error means that it is malformed or targets another
+// system; a valid but inapplicable rule is returned with its Reason.
 func Parse(src []byte) (*Rule, error) {
 	var f file
 	if err := yaml.Unmarshal(src, &f); err != nil {
-		return nil, fmt.Errorf("YAML illisible : %w", err)
+		return nil, fmt.Errorf("unreadable YAML: %w", err)
 	}
 	if !f.Correlation.IsZero() {
-		return nil, errors.New("les règles de corrélation ne sont pas prises en charge")
+		return nil, errors.New("correlation rules are not supported")
 	}
 	if f.Action != "" {
-		return nil, errors.New("les collections de règles (action: global) ne sont pas prises en charge")
+		return nil, errors.New("rule collections (action: global) are not supported")
 	}
 	if strings.TrimSpace(f.Title) == "" {
-		return nil, errors.New("ce n'est pas une règle Sigma : pas de titre")
+		return nil, errors.New("not a Sigma rule: no title")
 	}
 	if f.Detection.Kind != yaml.MappingNode {
-		return nil, errors.New("ce n'est pas une règle Sigma : pas de section detection")
+		return nil, errors.New("not a Sigma rule: no detection section")
 	}
 	ls := f.Logsource
 	r := &Rule{UID: strings.ToLower(f.ID), Title: f.Title, Level: strings.ToLower(f.Level), Status: f.Status, Description: strings.TrimSpace(f.Description),
@@ -187,14 +187,14 @@ func Parse(src []byte) (*Rule, error) {
 	c := &compiler{kind: r.Kind, sel: map[string]node{}}
 	cond, err := c.detection(&f.Detection)
 	if err == nil && r.Kind == Execve && c.otherType && cond.can()&canTrue == 0 {
-		// Pas un lancement de programme : un accès à un fichier, peut-être.
+		// Not a program launch: a file access, perhaps.
 		c2 := &compiler{kind: Path, sel: map[string]node{}}
 		if x, err2 := c2.detection(&f.Detection); err2 == nil && (x.can()&canTrue != 0 || !c2.otherType) {
 			r.Kind, c, cond = Path, c2, x
 		}
 	}
 	if ls.Category == "file_access" {
-		c.missing = append(c.missing, "les lectures que l'agent ne suit pas")
+		c.missing = append(c.missing, "reads that the agent does not track")
 	}
 	var un unsupported
 	switch {
@@ -209,13 +209,13 @@ func Parse(src []byte) (*Rule, error) {
 	switch {
 	case r.Kind == "":
 		r.Missing = nil
-		r.Support, r.Reason = None, "lit "+logName(ls.Category, ls.Service)+", que Boîte noire ne collecte pas"
+		r.Support, r.Reason = None, "reads "+logName(ls.Category, ls.Service)+", which Boîte noire does not collect"
 	case cond.can()&canTrue == 0:
 		r.Support = None
-		if r.Reason = "demande des données qui ne sont pas collectées : " + strings.Join(r.Missing, ", "); c.otherType {
-			r.Reason = "demande d'autres enregistrements d'auditd que les lancements de programmes et les accès aux fichiers"
+		if r.Reason = "requires data that is not collected: " + strings.Join(r.Missing, ", "); c.otherType {
+			r.Reason = "requires auditd records other than program launches and file accesses"
 		} else if len(r.Missing) == 0 {
-			r.Reason = "ne peut jamais être vraie"
+			r.Reason = "can never be true"
 		}
 	case len(r.Missing) > 0:
 		r.Support = Partial
@@ -228,20 +228,20 @@ func Parse(src []byte) (*Rule, error) {
 func logName(category, service string) string {
 	switch {
 	case category != "":
-		return "la source « " + category + " »"
+		return "the source \"" + category + "\""
 	case service != "":
-		return "le journal « " + service + " »"
+		return "the log \"" + service + "\""
 	}
-	return "les journaux du système"
+	return "the system logs"
 }
 
-// HasID dit si la règle porte son propre identifiant, ou si UID vient du titre.
+// HasID reports whether the rule has its own identifier, or UID comes from the title.
 func (r *Rule) HasID() bool { return !strings.HasPrefix(r.UID, titleUID) }
 
-// Match dit si la règle reconnaît l'événement, qui doit être de sa source.
+// Match reports whether the rule matches the event, which must be from its source.
 func (r *Rule) Match(e *Event) bool { return r.cond != nil && r.cond.eval(e) == yes }
 
-// unsupported : la règle est correcte, mais ce programme ne sait pas l'évaluer.
+// unsupported: the rule is correct, but this program cannot evaluate it.
 type unsupported string
 
 func (u unsupported) Error() string { return string(u) }
@@ -255,20 +255,20 @@ type compiler struct {
 	size      int
 }
 
-// Des renvois YAML imbriqués peuvent faire tenir un arbre énorme dans une
-// petite règle, ou un arbre qui se contient lui-même.
+// Nested YAML aliases can pack a huge tree into a small rule, or a tree that
+// contains itself.
 const maxSize = 100000
 
 func (c *compiler) grow(n int) error {
 	if c.size += n; c.size > maxSize {
-		return errors.New("règle trop grande")
+		return errors.New("rule too large")
 	}
 	return nil
 }
 
 func (c *compiler) detection(n *yaml.Node) (node, error) {
 	var conds []string
-	var later error // une forme non prise en charge n'excuse pas une règle mal formée
+	var later error // an unsupported form does not excuse a malformed rule
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		k, v := n.Content[i].Value, deref(n.Content[i+1])
 		switch k {
@@ -278,12 +278,12 @@ func (c *compiler) detection(n *yaml.Node) (node, error) {
 			conds = t
 			continue
 		case "timeframe":
-			later = unsupported("compte des événements sur une durée (timeframe), ce qui n'est pas pris en charge")
+			later = unsupported("counts events over a period (timeframe), which is not supported")
 			continue
 		}
 		x, err := c.selection(v)
 		if err != nil {
-			if err = fmt.Errorf("%s : %w", k, err); !errors.As(err, new(unsupported)) {
+			if err = fmt.Errorf("%s: %w", k, err); !errors.As(err, new(unsupported)) {
 				return nil, err
 			}
 			later = unsupported(err.Error())
@@ -292,7 +292,7 @@ func (c *compiler) detection(n *yaml.Node) (node, error) {
 		c.names = append(c.names, k)
 	}
 	if len(conds) == 0 {
-		return nil, errors.New("pas de condition")
+		return nil, errors.New("no condition")
 	}
 	if later != nil {
 		return nil, later
@@ -301,7 +301,7 @@ func (c *compiler) detection(n *yaml.Node) (node, error) {
 	for _, s := range conds {
 		x, err := c.condition(s)
 		if err != nil {
-			return nil, fmt.Errorf("condition « %s » : %w", s, err)
+			return nil, fmt.Errorf("condition %q: %w", s, err)
 		}
 		or = append(or, x)
 	}
@@ -315,8 +315,8 @@ func deref(n *yaml.Node) *yaml.Node {
 	return n
 }
 
-// selection : un dictionnaire est un ET, une liste un OU, un texte seul une
-// recherche dans tout l'événement.
+// selection: a mapping is an AND, a list an OR, a bare text a search across the
+// whole event.
 func (c *compiler) selection(n *yaml.Node) (node, error) {
 	if err := c.grow(1); err != nil {
 		return nil, err
@@ -327,12 +327,12 @@ func (c *compiler) selection(n *yaml.Node) (node, error) {
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			x, err := c.item(n.Content[i].Value, n.Content[i+1])
 			if err != nil {
-				return nil, fmt.Errorf("%s : %w", n.Content[i].Value, err)
+				return nil, fmt.Errorf("%s: %w", n.Content[i].Value, err)
 			}
 			and = append(and, x)
 		}
 		if len(and) == 0 {
-			return nil, errors.New("sélection vide")
+			return nil, errors.New("empty selection")
 		}
 		return and, nil
 	case yaml.SequenceNode:
@@ -345,13 +345,13 @@ func (c *compiler) selection(n *yaml.Node) (node, error) {
 			or = append(or, x)
 		}
 		if len(or) == 0 {
-			return nil, errors.New("sélection vide")
+			return nil, errors.New("empty selection")
 		}
 		return or, nil
 	case yaml.ScalarNode:
 		return c.item("", n)
 	}
-	return nil, errors.New("sélection illisible")
+	return nil, errors.New("unreadable selection")
 }
 
 // ---- condition ----
@@ -364,12 +364,12 @@ type parser struct {
 
 func (c *compiler) condition(s string) (node, error) {
 	if strings.Contains(s, "|") {
-		return nil, unsupported("compte ou regroupe des événements (« | » dans la condition), ce qui n'est pas pris en charge")
+		return nil, unsupported("counts or groups events (\"|\" in the condition), which is not supported")
 	}
 	p := &parser{c: c, toks: strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(s))}
 	x, err := p.or()
 	if err == nil && len(p.toks) > 0 {
-		err = fmt.Errorf("« %s » inattendu", p.toks[0])
+		err = fmt.Errorf("unexpected %q", p.toks[0])
 	}
 	return x, err
 }
@@ -404,7 +404,7 @@ func (p *parser) and() (node, error) {
 
 func (p *parser) not() (node, error) {
 	if p.depth++; p.depth > 200 {
-		return nil, errors.New("trop d'imbrications")
+		return nil, errors.New("nested too deeply")
 	}
 	defer func() { p.depth-- }()
 	if p.accept("not") {
@@ -414,12 +414,12 @@ func (p *parser) not() (node, error) {
 	if p.accept("(") {
 		x, err := p.or()
 		if err == nil && !p.accept(")") {
-			err = errors.New("parenthèse non fermée")
+			err = errors.New("unclosed parenthesis")
 		}
 		return x, err
 	}
 	if len(p.toks) == 0 {
-		return nil, errors.New("incomplète")
+		return nil, errors.New("incomplete")
 	}
 	t := p.toks[0]
 	p.toks = p.toks[1:]
@@ -439,13 +439,13 @@ func (p *parser) not() (node, error) {
 		}
 		switch {
 		case len(l) == 0:
-			return nil, fmt.Errorf("aucune sélection ne correspond à « %s »", pat)
+			return nil, fmt.Errorf("no selection matches %q", pat)
 		case all:
 			return allOf(l), nil
 		case n == 1:
 			return anyOf(l), nil
 		}
-		return nil, unsupported("« " + strconv.Itoa(n) + " of » n'est pas pris en charge")
+		return nil, unsupported("\"" + strconv.Itoa(n) + " of\" is not supported")
 	}
-	return nil, fmt.Errorf("« %s » ne désigne aucune sélection", t)
+	return nil, fmt.Errorf("%q does not refer to any selection", t)
 }

@@ -11,7 +11,7 @@ import (
 	"boitenoire/internal/proto"
 )
 
-// DefaultReads : les fichiers dont la simple lecture mérite d'être gardée.
+// DefaultReads: the files for which a mere read is worth recording.
 var DefaultReads = []string{
 	"/etc/shadow", "/etc/shadow-", "/etc/gshadow", "/etc/gshadow-", "/etc/security/opasswd",
 	"/etc/sudoers", "/etc/sudoers.d/*",
@@ -22,22 +22,22 @@ var DefaultReads = []string{
 	"/etc/boitenoire/*",
 }
 
-// defaultIgnore : ce que systemd et udev réécrivent sans cesse pour eux-mêmes.
-// /run/systemd/system, où l'on peut installer un service, n'en fait pas partie.
+// defaultIgnore: what systemd and udev constantly rewrite for their own use.
+// /run/systemd/system, where a service can be installed, is not part of it.
 var defaultIgnore = []string{
 	"/run/systemd/units/", "/run/systemd/journal/", "/run/systemd/users/", "/run/systemd/sessions/", "/run/systemd/netif/",
 	"/run/user/*/systemd/units/", "/run/udev/data/",
 }
 
-// FileConfig règle la collecte des accès aux fichiers.
+// FileConfig controls the collection of file accesses.
 type FileConfig struct {
 	Off, AllReads bool
-	Reads         []string // motifs de chemins ; * vaut pour une partie d'un nom
-	Ignore        []string // motifs à ne pas garder ; un « / » final prend tout le dossier
+	Reads         []string // path patterns; * stands for part of a name
+	Ignore        []string // patterns to discard; a trailing "/" covers the whole directory
 }
 
-// ParseFiles lit BN_FILES, BN_FILES_READ et BN_FILES_IGNORE. Les motifs sont
-// séparés par « : ».
+// ParseFiles reads BN_FILES, BN_FILES_READ and BN_FILES_IGNORE. Patterns are
+// separated by ":".
 func ParseFiles(mode, reads, ignore string) (c FileConfig, err error) {
 	switch mode {
 	case "", "1":
@@ -46,7 +46,7 @@ func ParseFiles(mode, reads, ignore string) (c FileConfig, err error) {
 	case "all":
 		c.AllReads = true
 	default:
-		return c, fmt.Errorf("BN_FILES : %q inconnu (0, 1 ou all)", mode)
+		return c, fmt.Errorf("BN_FILES: unknown value %q (0, 1 or all)", mode)
 	}
 	list := func(name, s string) (out []string, err error) {
 		for _, p := range strings.Split(s, ":") {
@@ -54,7 +54,7 @@ func ParseFiles(mode, reads, ignore string) (c FileConfig, err error) {
 				continue
 			}
 			if _, err := path.Match(p, ""); err != nil || p[0] != '/' {
-				return nil, fmt.Errorf("%s : %q n'est pas un chemin complet", name, p)
+				return nil, fmt.Errorf("%s: %q is not an absolute path", name, p)
 			}
 			out = append(out, p)
 		}
@@ -73,7 +73,7 @@ func ParseFiles(mode, reads, ignore string) (c FileConfig, err error) {
 			c.Reads[i] = p
 		}
 		if _, _, ok := watchName(p); !ok {
-			return c, fmt.Errorf("BN_FILES_READ : dans %q, le nom du fichier ou celui de son dossier doit être écrit sans *", p)
+			return c, fmt.Errorf("BN_FILES_READ: in %q, the file name or its directory name must be written without *", p)
 		}
 	}
 	c.Ignore, err = list("BN_FILES_IGNORE", ignore)
@@ -81,8 +81,8 @@ func ParseFiles(mode, reads, ignore string) (c FileConfig, err error) {
 	return c, err
 }
 
-// watchName tire d'un motif le nom que le noyau peut chercher d'un coup : celui
-// du fichier, à défaut celui de son dossier.
+// watchName extracts from a pattern the name the kernel can look up directly: the
+// file name, or else the name of its directory.
 func watchName(p string) (name string, dir, ok bool) {
 	literal := func(s string) bool { return s != "/" && !strings.ContainsAny(s, `*?[\`) }
 	if n := path.Base(p); literal(n) {
@@ -114,7 +114,7 @@ func (c *FileConfig) mode() string {
 	return "writes"
 }
 
-// watched évite presque toujours de comparer les motifs : le nom suffit.
+// watched almost always avoids comparing patterns: the name is enough.
 func (f *files) watched(p string) bool {
 	i := strings.LastIndexByte(p, '/')
 	if i < 0 {
@@ -132,7 +132,7 @@ func (f *files) watched(p string) bool {
 func (c *FileConfig) ignored(p string) bool {
 	for _, m := range c.Ignore {
 		q := p
-		if d, ok := strings.CutSuffix(m, "/"); ok { // le même nombre de dossiers en tête
+		if d, ok := strings.CutSuffix(m, "/"); ok { // the same number of leading directories
 			i, n := 0, strings.Count(m, "/")
 			for ; i < len(p); i++ {
 				if p[i] == '/' {
@@ -153,16 +153,16 @@ func (c *FileConfig) ignored(p string) bool {
 	return false
 }
 
-// ---- regroupement ----
+// ---- grouping ----
 
 const (
-	// Les accès répétés d'un processus à un fichier font une ligne par tranche.
+	// Repeated accesses by a process to a file make one row per time slice.
 	fileSpan = 5 * 60 * 1000
-	// Au-delà, les fichiers d'un dossier, ou d'un processus, sont réunis par
-	// dossier : une installation ou une compilation en touche des milliers.
+	// Beyond these limits, the files of a directory, or of a process, are grouped by
+	// directory: an installation or a build touches thousands of them.
 	filesPerDir  = 100
 	filesPerProc = 1000
-	filesMax     = 100000 // lignes en mémoire
+	filesMax     = 100000 // rows in memory
 )
 
 type fileKey struct {
@@ -172,11 +172,11 @@ type fileKey struct {
 
 type files struct {
 	cfg   FileConfig
-	names map[string][]string // motifs de lecture, par nom de fichier
-	inDir map[string][]string // ou par nom de dossier
+	names map[string][]string // read patterns, by file name
+	inDir map[string][]string // or by directory name
 	since int64
 	rows  map[fileKey]*proto.File
-	dirs  map[fileKey]int // fichiers cités, par dossier
+	dirs  map[fileKey]int // files listed by name, per directory
 	procs map[int64]int
 	dirty map[*proto.File]bool
 }
@@ -193,7 +193,7 @@ func newFiles(c FileConfig) *files {
 	return f
 }
 
-// turn commence une nouvelle tranche quand la précédente est finie.
+// turn starts a new time slice when the previous one is over.
 func (f *files) turn(now int64) {
 	if f.rows == nil || now-f.since >= fileSpan || now < f.since || len(f.rows) > filesMax {
 		f.since, f.rows, f.dirs, f.procs = now, map[fileKey]*proto.File{}, map[fileKey]int{}, map[int64]int{}
@@ -209,7 +209,7 @@ func (a *Agent) file(e *probe.File) {
 	watched := f.watched(p) || e.Old != "" && f.watched(e.Old)
 	switch {
 	case e.Op == probe.FileRead && !watched && !c.AllReads:
-		return // même nom qu'un fichier surveillé, mais ailleurs
+		return // same name as a watched file, but elsewhere
 	case strings.HasPrefix(p, "/proc/") && !strings.HasPrefix(p, "/proc/sys/"):
 		return
 	case !watched && c.ignored(p) && (e.Old == "" || c.ignored(e.Old)):
@@ -217,8 +217,8 @@ func (a *Agent) file(e *probe.File) {
 	}
 	id := a.procID(e.PID, e.Start)
 	if strings.HasPrefix(p, "/var/lib/boitenoire/") {
-		// La base du serveur, quand il est sur la même machine. Un autre
-		// programme qui y touche est gardé.
+		// The server's database, when it runs on the same machine. Any other
+		// program that touches it is recorded.
 		if q := a.procs[id]; q != nil && filepath.Base(q.Exe) == "bn-server" {
 			return
 		}
@@ -227,7 +227,7 @@ func (a *Agent) file(e *probe.File) {
 	k := fileKey{id, fileOps[e.Op], p, strings.ToValidUTF8(e.Old, "?")}
 	r := f.rows[k]
 	if r == nil {
-		// Ce qui touche à la configuration du système est toujours cité.
+		// Whatever touches the system configuration is always listed by name.
 		if !watched && !strings.HasPrefix(p, "/etc/") {
 			dir := fileKey{proc: id, op: k.op, path: p[:strings.LastIndexByte(p, '/')+1]}
 			if f.dirs[dir] >= filesPerDir || f.procs[id] >= filesPerProc {

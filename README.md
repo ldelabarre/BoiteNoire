@@ -1,149 +1,149 @@
 # Boîte noire
 
-Boîte noire enregistre l'activité de machines Linux avec eBPF (processus, commandes, connexions réseau, accès aux fichiers), la réunit sur un serveur et la montre dans une interface web : quelle machine parle à quelle machine, puis, pour une machine et une période, tout ce qui a été collecté.
+Boîte noire ("black box", as in a flight recorder) records the activity of Linux machines with eBPF (processes, commands, network connections, file accesses), consolidates it on a server and displays it in a web interface: which machine talks to which machine, then, for a given machine and time range, everything that was collected.
 
-L'idée vient de [clifr](https://github.com/jlruedab/clifr), qui garde ses données sur chaque machine. Boîte noire est un programme distinct, écrit sans reprendre son code.
+The idea comes from [clifr](https://github.com/jlruedab/clifr), which keeps its data on each machine. Boîte noire is a separate program, written without reusing its code.
 
 ```
 machine A ─ bn-agent ─┐
-machine B ─ bn-agent ─┼─ HTTPS ─▶ bn-server (SQLite) ─▶ navigateur
+machine B ─ bn-agent ─┼─ HTTPS ─▶ bn-server (SQLite) ─▶ browser
 machine C ─ bn-agent ─┘
 ```
 
-## Ce que vous pouvez faire
+## What you can do
 
-- [Voir qui parle à qui](#la-carte) sur une carte de vos machines et des adresses extérieures.
-- [Zoomer sur une machine](#zoomer-sur-une-machine) et une période, jusqu'à la seconde.
-- [Remonter l'histoire d'un processus](#le-détail-dun-processus) : qui l'a lancé, ce qu'il a lancé, à qui il a parlé.
-- [Savoir qui a touché à un fichier](#les-accès-aux-fichiers) : créé, modifié, renommé, supprimé, ou lu s'il est sensible.
-- [Chercher sur toutes les machines](#la-recherche) une commande, un utilisateur, une adresse ou un nom.
-- [Mettre un nom sur les adresses extérieures](#les-noms-dns) grâce au DNS.
-- [Repérer les comportements suspects](#la-détection-avec-sigma) avec des règles Sigma.
-- [Faire rédiger une règle par une IA locale](#la-rédaction-de-règles-par-ia) à partir d'une ligne suspecte.
+- [See who talks to whom](#the-map) on a map of your machines and of external addresses.
+- [Zoom in on a machine](#zooming-in-on-a-machine) and a time range, down to the second.
+- [Trace the history of a process](#process-details): what launched it, what it launched, who it talked to.
+- [Find out who touched a file](#file-accesses): created, modified, renamed, deleted, or read if it is sensitive.
+- [Search across all machines](#search) for a command, a user, an address or a name.
+- [Put a name on external addresses](#dns-names) using DNS.
+- [Spot suspicious behaviour](#detection-with-sigma) with Sigma rules.
+- [Have a local AI draft a rule](#ai-rule-drafting) from a suspicious event.
 
-Pour l'essayer, passez à l'[installation](#installation). L'agent et le serveur peuvent tourner sur la même machine.
+To try it, go to [Installation](#installation). The agent and the server can run on the same machine.
 
-Les captures ci-dessous montrent des données de démonstration : les machines, les adresses et l'incident sont inventés.
+The screenshots below show demonstration data: the machines, the addresses and the incident are made up.
 
-### La carte
+### The map
 
-![La carte : six machines, leurs liens et les adresses extérieures](docs/captures/carte.png)
+![The map: six machines, their links and the external addresses](docs/screenshots/map.png)
 
-La flèche va du client vers le serveur et son épaisseur suit le volume échangé. Un trait rouge pointillé signale un lien dont toutes les connexions ont échoué. Un clic sur une machine ou sur un lien donne le détail, avec les ports et les programmes ; un double-clic sur une machine l'ouvre.
+Arrows point from client to server, and their thickness reflects traffic volume. A dashed red line marks a link on which every connection failed. Clicking a machine or a link shows its details, with ports and programs; double-clicking a machine opens it.
 
-La période se choisit en haut de chaque page : de 15 minutes à 7 jours, ou deux dates précises. Elle fait partie de l'adresse de la page, comme les filtres : copiez l'adresse pour montrer à un collègue ce que vous voyez.
+The time range is selected at the top of every page: from 15 minutes to 7 days, or two exact dates. It is part of the page URL, as are the filters: copy the URL to show a colleague what you are seeing.
 
-### Zoomer sur une machine
+### Zooming in on a machine
 
-![La page d'une machine : charge, programmes lancés, connexions, puis la liste des processus](docs/captures/machine.png)
+![A machine page: load, programs launched, connections, then the process list](docs/screenshots/machine.png)
 
-Les graphiques montrent la charge, les programmes lancés et les connexions ouvertes. Glissez la souris sur un pic pour zoomer dessus : les listes en dessous (processus et commandes, connexions, ports en écoute) suivent la période.
+The charts show the load, the programs launched and the connections opened. Drag the mouse across a spike to zoom in on it: the lists below (processes and commands, connections, listening ports) follow the time range.
 
-### Le détail d'un processus
+### Process details
 
-![Le détail d'un processus : commande, utilisateur, parents et connexions](docs/captures/processus.png)
+![Process details: command, user, parents and connections](docs/screenshots/process.png)
 
-Un clic sur une ligne ouvre le processus : sa commande complète, son utilisateur et celui qui a ouvert la session, même à travers `sudo`, son résultat, toute la chaîne de ses parents, ses enfants et ses connexions. « Voir la machine à ce moment » montre ce qui se passait autour.
+Clicking a row opens the process: its full command line, its user and the user who opened the session, even through `sudo`, its result, the whole chain of its parents, its children and its connections. "Show the machine at that time" shows what was happening around it.
 
-### Les accès aux fichiers
+### File accesses
 
-![L'onglet Fichiers d'une machine, et le détail d'un programme malveillant avec les fichiers qu'il a touchés](docs/captures/fichiers.png)
+![The Files tab of a machine, and the details of a malicious program with the files it touched](docs/screenshots/files.png)
 
-L'onglet « Fichiers » liste ce qui a été créé, modifié, renommé ou supprimé, et les lectures de fichiers sensibles comme `/etc/shadow` ou les clés SSH, avec le programme et l'utilisateur. Le détail d'un processus montre les fichiers qu'il a touchés. Voir [ce qui est gardé et comment le régler](#accès-aux-fichiers).
+The "Files" tab lists what was created, modified, renamed or deleted, and the reads of sensitive files such as `/etc/shadow` or SSH keys, with the program and the user. The process details show the files it touched. See [what is recorded and how to configure it](#file-access-collection).
 
-### La recherche
+### Search
 
-![La recherche d'un mot dans les commandes de toutes les machines](docs/captures/recherche.png)
+![Searching for a word in the commands of all machines](docs/screenshots/search.png)
 
-La page « Recherche » interroge toutes les machines à la fois, dans les processus et les commandes, dans les connexions ou dans les fichiers.
+The "Search" page queries all machines at once, in processes and commands, in connections or in files.
 
-### Les noms DNS
+### DNS names
 
-Les adresses extérieures portent leur nom DNS sur la carte, dans les listes et dans le détail des processus. Un nom que rien ne confirme est signalé comme tel. Voir [ce que valent ces noms et comment désactiver la recherche](#noms-dns-des-adresses-extérieures).
+External addresses are shown with their DNS name on the map, in the lists and in the process details. A name that nothing confirms is flagged as such. See [what these names are worth and how to disable the lookup](#dns-names-of-external-addresses).
 
-### La détection avec Sigma
+### Detection with Sigma
 
-![Le résultat de cinq règles Sigma exécutées sur une machine](docs/captures/sigma.png)
+![The result of five Sigma rules run against a machine](docs/screenshots/sigma.png)
 
-Importez des règles [Sigma](https://sigmahq.io), les vôtres ou celles de la communauté, et exécutez-les sur la machine et la période de votre choix. Elles examinent ce qui est déjà collecté, donc aussi le passé. Voir [le mode d'emploi et les règles prises en charge](#règles-sigma).
+Import [Sigma](https://sigmahq.io) rules, your own or the community's, and run them against the machine and time range of your choice. They examine what has already been collected, so they also cover the past. See [the instructions and the supported rules](#sigma-rules).
 
-### La rédaction de règles par IA
+### AI rule drafting
 
-![Un brouillon de règle Sigma, contrôlé et prêt à être corrigé ou enregistré](docs/captures/regle-ia.png)
+![A draft Sigma rule, checked and ready to be corrected or saved](docs/screenshots/ai-rule.png)
 
-Depuis le détail d'un processus ou de l'une de ses connexions, un bouton demande une règle Sigma à votre propre modèle, servi par llama.cpp. Le serveur vérifie qu'elle détecte la ligne de départ et compte ce qu'elle trouve d'autre ; vous la corrigez, puis vous l'enregistrez. Sans modèle configuré, le bouton n'apparaît pas. Voir [les réglages et les limites](#faire-rédiger-une-règle-par-une-ia).
+From the details of a process or of one of its connections, a button asks your own model, served by llama.cpp, for a Sigma rule. The server checks that the rule matches the source event and counts what else it matches; you correct it, then save it. Without a configured model, the button is not displayed. See [the settings and the limitations](#having-an-ai-draft-a-rule).
 
-## Ce qui est collecté
+## What is collected
 
 | | |
 |---|---|
-| Processus | chaque lancement et chaque fin, même de quelques millisecondes : commande complète, utilisateur, utilisateur de la session d'origine (à travers `sudo`), parent, service systemd ou conteneur, code de retour, signal, mémoire épuisée |
-| Connexions TCP | les deux sens, avec le programme, la durée, les octets, et les échecs (refusée, délai dépassé) |
-| Échanges UDP | par couple d'adresses et de ports, avec le programme et les octets |
-| Fichiers | créations, ouvertures en écriture, renommages, suppressions, et lectures de fichiers sensibles : chemin, programme, utilisateur ([détails et réglages](#accès-aux-fichiers)) |
-| Ports en écoute | relevés chaque minute |
-| Charge | CPU et mémoire de la machine, toutes les 10 secondes |
+| Processes | every launch and every exit, even after a few milliseconds: full command line, user, user of the original session (through `sudo`), parent, systemd service or container, exit code, signal, out-of-memory kill |
+| TCP connections | both directions, with the program, the duration, the bytes, and failures (refused, timed out) |
+| UDP traffic | per pair of addresses and ports, with the program and the bytes |
+| Files | creations, opens for writing, renames, deletions, and reads of sensitive files: path, program, user ([details and settings](#file-access-collection)) |
+| Listening ports | sampled every minute |
+| Load | machine CPU and memory, every 10 seconds |
 
-Ni le contenu des fichiers ni celui des échanges n'est collecté, et les lectures de fichiers ordinaires ne le sont pas par défaut.
+Neither file contents nor network payloads are collected, and reads of ordinary files are not recorded by default.
 
-Les mots de passe et jetons reconnaissables dans les lignes de commande (`--password=…`, `TOKEN=…`, `mysql -p…`, `https://nom:secret@…`) sont remplacés par `***` sur la machine, avant l'envoi. Ce filtre reconnaît les formes courantes, pas toutes : traitez la base comme une donnée sensible.
+Recognisable passwords and tokens in command lines (`--password=…`, `TOKEN=…`, `mysql -p…`, `https://name:secret@…`) are replaced with `***` on the machine, before anything is sent. This filter recognises common forms, not all of them: treat the database as sensitive data.
 
 ## Installation
 
-Il faut Go, `git` et `make` pour compiler, rien d'autre. Sur Ubuntu 26.04 :
+You need Go, `git` and `make` to build, nothing else. On Ubuntu 26.04:
 
 ```sh
 sudo apt install golang-go git make
 ```
 
-Le projet se compile avec Go 1.27.5. Si votre version est plus ancienne (1.21 au minimum), la commande `go` télécharge d'elle-même la bonne à la première compilation, dans votre dossier personnel ; il faut donc un accès à Internet.
+The project builds with Go 1.27.5. If your version is older (1.21 at least), the `go` command downloads the right one by itself on the first build, into your home directory; this requires Internet access.
 
-Les deux programmes sont statiques et se copient tels quels : une seule machine a besoin de Go.
+Both programs are static and can be copied as they are: only one machine needs Go.
 
 ```sh
-make            # bin/bn-server et bin/bn-agent, pour x86-64
+make            # bin/bn-server and bin/bn-agent, for x86-64
 make arm64      # bin/arm64/…
 ```
 
-### Serveur
+### Server
 
 ```sh
 sudo install bin/bn-server /usr/local/bin/
 sudo useradd --system --home /var/lib/boitenoire --shell /usr/sbin/nologin boitenoire
 sudo install -m 644 deploy/bn-server.service /etc/systemd/system/
 sudo systemctl enable --now bn-server
-sudo journalctl -u bn-server      # le mot de passe de l'interface, affiché une seule fois
+sudo journalctl -u bn-server      # the web interface password, shown only once
 ```
 
-L'interface est sur `https://SERVEUR:8443`. Le certificat est auto-signé : le navigateur le signale à la première visite. Pour en changer, ou pour régler le reste, créez `/etc/boitenoire/server.conf` :
+The interface is at `https://SERVER:8443`. The certificate is self-signed: the browser warns about it on the first visit. To use another one, or to change other settings, create `/etc/boitenoire/server.conf`:
 
 ```sh
 BN_LISTEN=:8443
-# conservation, 30 jours par défaut
+# retention, 30 days by default
 BN_KEEP=720h
-# votre certificat
-BN_TLS_CERT=/chemin/cert.pem
-BN_TLS_KEY=/chemin/cle.pem
-# ne pas chercher les noms DNS (voir plus bas)
+# your certificate
+BN_TLS_CERT=/path/to/cert.pem
+BN_TLS_KEY=/path/to/key.pem
+# do not look up DNS names (see below)
 BN_DNS=0
-# modèle qui rédige des règles Sigma (voir plus bas)
+# model that drafts Sigma rules (see below)
 BN_AI_URL=http://127.0.0.1:8080
 BN_AI_MODEL=qwen
 ```
 
-Un commentaire doit occuper sa propre ligne : placé après une valeur, il en ferait partie. Redémarrez `bn-server` après chaque changement.
+A comment must be on its own line: placed after a value, it would become part of it. Restart `bn-server` after every change.
 
-Changer le mot de passe : `sudo -u boitenoire bn-server passwd`, puis tapez-le et terminez par Entrée et Ctrl-D.
+To change the password: `sudo -u boitenoire bn-server passwd`, then type it and finish with Enter and Ctrl-D.
 
-### Chaque machine
+### Each machine
 
-Sur le serveur, inscrivez la machine. La commande affiche le fichier de configuration de son agent, avec un jeton qui n'appartient qu'à elle :
+On the server, register the machine. The command prints the configuration file of its agent, with a token that belongs to it alone:
 
 ```sh
 sudo -u boitenoire bn-server agent add web01
 ```
 
-Sur la machine, collez ce texte dans `/etc/boitenoire/agent.conf` (vérifiez que l'adresse du serveur est joignable), puis :
+On the machine, paste this text into `/etc/boitenoire/agent.conf` (check that the server address is reachable), then:
 
 ```sh
 sudo chmod 600 /etc/boitenoire/agent.conf
@@ -152,11 +152,11 @@ sudo install -m 644 deploy/bn-agent.service /etc/systemd/system/
 sudo systemctl enable --now bn-agent
 ```
 
-`bn-server agent token NOM` remplace un jeton, `bn-server agent remove NOM` efface une machine et ses données.
+`bn-server agent token NAME` replaces a token, `bn-server agent remove NAME` deletes a machine and its data.
 
-### Mettre à jour
+### Upgrading
 
-Dans le dossier du dépôt, le serveur d'abord :
+In the repository directory, the server first:
 
 ```sh
 git pull && make &&
@@ -165,90 +165,90 @@ sudo systemctl restart bn-server &&
 bn-server -version && git describe --tags --always
 ```
 
-Les deux dernières lignes affichées doivent être identiques. Si une étape échoue, les suivantes ne sont pas lancées et l'ancien serveur continue de tourner : lisez l'erreur, puis recommencez.
+The last two lines printed must be identical. If a step fails, the following ones are not run and the old server keeps running: read the error, then try again.
 
-Puis l'agent, sur chaque machine (copiez-y `bin/bn-agent` si elle n'a pas le dépôt) :
+Then the agent, on each machine (copy `bin/bn-agent` to it if it does not have the repository):
 
 ```sh
 sudo install bin/bn-agent /usr/local/bin/ &&
 sudo systemctl restart bn-agent
 ```
 
-Rechargez ensuite la page de l'interface si elle était restée ouverte.
+Then reload the web interface if it was left open.
 
-Les données et les réglages sont gardés. Pendant le redémarrage du serveur, les agents mettent leurs lots en réserve. Un ancien agent continue de fonctionner avec un nouveau serveur, sans ce qu'il ne sait pas encore collecter.
+Data and settings are kept. While the server restarts, the agents spool their batches. An old agent keeps working with a new server, without what it cannot collect yet.
 
-## Accès aux fichiers
+## File access collection
 
-Une machine ouvre des milliers de fichiers par minute, surtout des bibliothèques. L'agent trie donc dans le noyau et ne garde que :
+A machine opens thousands of files per minute, mostly libraries. The agent therefore filters in the kernel and only keeps:
 
-- **les modifications** : fichier créé, ouvert en écriture, renommé ou supprimé, lien créé, réglage du noyau écrit dans `/proc/sys` ;
-- **les lectures de fichiers sensibles** : `/etc/shadow` et ses voisins, `sudoers`, clés d'hôte et clés personnelles SSH, `authorized_keys`, `/etc/ssl/private`, identifiants AWS, Kubernetes, Git et `.netrc`, configuration de Boîte noire.
+- **modifications**: file created, opened for writing, renamed or deleted, link created, kernel setting written in `/proc/sys`;
+- **reads of sensitive files**: `/etc/shadow` and related files, `sudoers`, SSH host keys and personal keys, `authorized_keys`, `/etc/ssl/private`, AWS, Kubernetes, Git and `.netrc` credentials, Boîte noire configuration.
 
-Chaque ligne donne le chemin, le programme et l'utilisateur, jamais le contenu. Pour changer ce qui est gardé, ajoutez à `/etc/boitenoire/agent.conf`, puis redémarrez `bn-agent` :
+Each row gives the path, the program and the user, never the contents. To change what is recorded, add to `/etc/boitenoire/agent.conf`, then restart `bn-agent`:
 
 ```sh
-# 0 : aucun accès ; 1 : le tri ci-dessus (par défaut) ; all : toutes les lectures aussi
+# 0: no accesses; 1: the filtering above (default); all: all reads as well
 BN_FILES=1
-# lectures à suivre en plus ; sans le « + », cette liste remplace celle d'origine
+# additional reads to track; without the "+", this list replaces the built-in one
 BN_FILES_READ=+/srv/secrets/*:/home/*/.config/gh/hosts.yml
-# à ne pas garder ; un « / » final prend tout le dossier, sous-dossiers compris
+# not to be recorded; a trailing "/" covers the whole directory, including subdirectories
 BN_FILES_IGNORE=/home/*/.cache/:/srv/build/
 ```
 
-`*` remplace tout ou partie d'un nom, sans franchir les `/`. Dans `BN_FILES_READ`, le nom du fichier ou celui de son dossier doit être écrit sans `*`. La liste d'origine est dans [`internal/agent/files.go`](internal/agent/files.go).
+`*` stands for all or part of a name, without crossing a `/`. In `BN_FILES_READ`, the file name or the name of its directory must be written without `*`. The built-in list is in [`internal/agent/files.go`](internal/agent/files.go).
 
-À savoir :
+Good to know:
 
-- **« Écrit » veut dire ouvert en écriture.** Un fichier déjà ouvert avant l'agent, ou gardé ouvert des heures, n'apparaît pas à chaque écriture.
-- **Les répétitions sont réunies** : un programme qui rouvre le même fichier fait une ligne par tranche de 5 minutes, avec le nombre de fois.
-- **Les rafales sont regroupées** : dans une tranche, au-delà de 100 fichiers dans un dossier ou de 1 000 pour un même processus, les suivants sont comptés par dossier, sans leur nom. `/etc` et les fichiers sensibles sont toujours nommés.
-- **Un accès refusé n'est pas signalé** : seul ce qui a réussi l'est.
-- Les changements de droits ou de propriétaire et les créations de dossiers ne sont pas collectés.
-- Dans un conteneur, le chemin est celui que voit le conteneur.
-- Ce que systemd et udev réécrivent sans cesse pour eux-mêmes dans `/run` est écarté, comme la base de Boîte noire quand c'est `bn-server` qui l'ouvre.
-- Comptez environ 160 octets par ligne dans la base. `BN_FILES=all` peut en produire des dizaines de fois plus.
+- **"Written" means opened for writing.** A file already open before the agent started, or kept open for hours, does not show up on every write.
+- **Repetitions are merged**: a program that reopens the same file makes one row per 5-minute slice, with the number of times.
+- **Bursts are grouped**: within a slice, beyond 100 files in a directory or 1,000 for a single process, further files are counted per directory, without their names. `/etc` and sensitive files are always listed by name.
+- **A denied access is not reported**: only successful ones are.
+- Permission or ownership changes and directory creations are not collected.
+- In a container, the path is the one the container sees.
+- What systemd and udev constantly rewrite for their own use in `/run` is discarded, as is the Boîte noire database when `bn-server` is what opens it.
+- Allow about 160 bytes per row in the database. `BN_FILES=all` can produce dozens of times more rows.
 
-## Noms DNS des adresses extérieures
+## DNS names of external addresses
 
-Le serveur cherche le nom DNS (recherche inverse) de chaque adresse qui n'est pas celle d'une machine suivie, et l'affiche avec l'adresse sur la carte, dans les listes de connexions et dans le détail des processus. Le nom peut aussi servir de recherche. L'agent n'y est pour rien.
+The server looks up the DNS name (reverse lookup) of every address that does not belong to a monitored machine, and displays it with the address on the map, in the connection lists and in the process details. The name can also be searched for. The agent is not involved.
 
-- **Ce n'est pas toujours le nom du site.** Le DNS inverse donne le nom que le propriétaire de l'adresse a choisi : souvent celui de l'hébergeur (`….compute.amazonaws.com`), parfois rien du tout.
-- **« Non confirmé »** : le nom annoncé ne ramène pas à l'adresse. C'est fréquent et souvent innocent, mais n'importe qui peut donner à son adresse le nom d'un autre : ne vous y fiez pas.
-- **Rien n'attend le DNS.** Les noms sont cherchés en arrière-plan et apparaissent quelques secondes après l'adresse. Une adresse encore active est vérifiée à nouveau chaque jour ; c'est le dernier nom connu qui s'affiche, même sur une période passée.
-- **Confidentialité.** Le serveur DNS de la machine où tourne `bn-server` voit passer les adresses contactées par toutes vos machines, et le propriétaire d'une adresse peut voir qu'on a cherché son nom. Pour ne rien demander, mettez `BN_DNS=0` dans `/etc/boitenoire/server.conf` et redémarrez `bn-server`.
-- `/etc/hosts` du serveur est lu en premier : vous pouvez y nommer votre box ou votre imprimante.
+- **It is not always the name of the site.** Reverse DNS gives the name chosen by the owner of the address: often that of the hosting provider (`….compute.amazonaws.com`), sometimes nothing at all.
+- **"Unconfirmed"**: the published name does not resolve back to the address. This is common and often harmless, but anyone can give their address someone else's name: do not trust it.
+- **Nothing waits for DNS.** Names are looked up in the background and appear a few seconds after the address. An address that is still active is checked again every day; the last known name is displayed, even for a past time range.
+- **Privacy.** The DNS server used by the machine that runs `bn-server` sees the addresses contacted by all your machines, and the owner of an address can see that its name was looked up. To make no lookups, set `BN_DNS=0` in `/etc/boitenoire/server.conf` and restart `bn-server`.
+- The server's `/etc/hosts` is read first: you can name your router or your printer there.
 
-## Règles Sigma
+## Sigma rules
 
-[Sigma](https://sigmahq.io) est un format de règles de détection partagé par la communauté. La page « Règles Sigma » de l'interface importe des règles sur le serveur, puis les exécute sur la machine et la période de votre choix.
+[Sigma](https://sigmahq.io) is a detection rule format shared by the community. The "Sigma rules" page of the interface imports rules on the server, then runs them against the machine and time range of your choice.
 
-1. **Importer** : des fichiers `.yml`, ou une archive `.zip` qui en contient, par exemple celles que [SigmaHQ publie](https://github.com/SigmaHQ/sigma/releases/latest). Les règles écrites pour un autre système que Linux sont laissées de côté. Réimporter une règle la met à jour, sauf si vous l'avez modifiée dans l'interface : votre version est alors gardée. Pour reprendre celle du fichier, supprimez la règle puis importez-la.
-2. **Exécuter** : toutes les règles applicables, celles que garde le filtre, ou une seule. Rien n'est lancé sur la machine : les règles examinent ce que le serveur a déjà reçu d'elle.
-3. **Lire** : les règles qui ont trouvé quelque chose, les plus graves d'abord, avec les événements en cause.
-4. **Modifier** : ouvrez une règle, importée ou créée ici, et cliquez « Modifier ». Pendant que vous écrivez, le serveur vérifie qu'elle est valide et compte ce qu'elle trouve sur la machine et la période choisies. Toute règle se télécharge aussi en `.yml`.
+1. **Import**: `.yml` files, or a `.zip` archive containing them, for example those [published by SigmaHQ](https://github.com/SigmaHQ/sigma/releases/latest). Rules written for a system other than Linux are skipped. Importing a rule again updates it, unless you have edited it in the interface: your version is then kept. To go back to the version in the file, delete the rule and import it again.
+2. **Run**: all applicable rules, those kept by the filter, or a single one. Nothing is launched on the machine: the rules examine what the server has already received from it.
+3. **Read**: the rules that matched something, most severe first, with the events involved.
+4. **Edit**: open a rule, imported or created here, and click "Edit". While you type, the server checks that it is valid and counts what it matches on the selected machine and time range. Any rule can also be downloaded as `.yml`.
 
-| Source de la règle | Examinée sur |
+| Rule source | Examined against |
 |---|---|
-| `process_creation` | les programmes présents pendant la période : `Image`, `CommandLine`, `User`, `ProcessId`, et les mêmes pour le parent |
-| `network_connection` | les connexions présentes pendant la période : `Image`, `User`, `ProcessId`, `Protocol`, `Initiated`, adresses et ports source et destination |
-| `file_event`, `file_change`, `file_rename`, `file_delete` | les accès aux fichiers de la période : `TargetFilename`, `SourceFilename` (renommage), `Image`, `CommandLine`, `User`, `ProcessId`. `file_event` couvre les créations, les écritures et les renommages |
-| `file_access` | les écritures et les lectures suivies ; toujours « En partie », puisque les lectures ordinaires ne sont pas gardées |
-| `auditd` | les lancements de programmes (`type: EXECVE`, `a0`, `a1`…) et les accès aux fichiers (`type: PATH`, `name`, `nametype`) |
+| `process_creation` | programs present during the time range: `Image`, `CommandLine`, `User`, `ProcessId`, and the same for the parent |
+| `network_connection` | connections present during the time range: `Image`, `User`, `ProcessId`, `Protocol`, `Initiated`, source and destination addresses and ports |
+| `file_event`, `file_change`, `file_rename`, `file_delete` | file accesses in the time range: `TargetFilename`, `SourceFilename` (rename), `Image`, `CommandLine`, `User`, `ProcessId`. `file_event` covers creations, writes and renames |
+| `file_access` | writes and tracked reads; always "Partial", since ordinary reads are not recorded |
+| `auditd` | program launches (`type: EXECVE`, `a0`, `a1`…) and file accesses (`type: PATH`, `name`, `nametype`) |
 
-Une règle qui demande autre chose (journaux, nom DNS du distant, répertoire courant…) est marquée « Non applicable », avec la raison. Si elle peut aboutir sans le champ qui manque, elle est marquée « En partie ». Sur les 249 règles Linux de SigmaHQ au 22 décembre 2026, 177 s'appliquaient avant la collecte des fichiers, dont 5 en partie ; celles qui portent sur les fichiers s'y ajoutent.
+A rule that requires something else (logs, remote DNS name, current directory…) is marked "Not applicable", with the reason. If it can still match without the missing field, it is marked "Partial". Of SigmaHQ's 249 Linux rules as of 22 December 2026, 177 were applicable before file collection was added, 5 of them partially; those about files come on top.
 
-À savoir :
+Good to know:
 
-- Une règle qui cherche un mot de passe dans une commande peut ne rien trouver : l'agent l'a remplacé par `***`.
-- Si un processus lance plusieurs programmes à la suite sans changer de PID (`exec`), seul le dernier est connu.
-- Les règles de corrélation, les comptages (`| count()`, `timeframe`) et les expressions régulières avec `(?=…)` ne sont pas pris en charge.
-- Le résultat d'une exécution reste affiché jusqu'à la suivante ou au rechargement de la page ; il n'est pas enregistré.
-- Compter environ 13 secondes pour 300 000 programmes et 177 règles.
+- A rule that looks for a password in a command may match nothing: the agent has replaced it with `***`.
+- If a process runs several programs in a row without changing its PID (`exec`), only the last one is known.
+- Correlation rules, aggregations (`| count()`, `timeframe`) and regular expressions with `(?=…)` are not supported.
+- The result of a run stays displayed until the next run or until the page is reloaded; it is not saved.
+- Allow about 13 seconds for 300,000 programs and 177 rules.
 
-### Faire rédiger une règle par une IA
+### Having an AI draft a rule
 
-Un modèle de langage servi par [llama.cpp](https://github.com/ggml-org/llama.cpp) peut rédiger une règle à partir d'une ligne. Dans `/etc/boitenoire/server.conf` :
+A language model served by [llama.cpp](https://github.com/ggml-org/llama.cpp) can draft a rule from an event. In `/etc/boitenoire/server.conf`:
 
 ```sh
 BN_AI_URL=http://127.0.0.1:8080
@@ -257,47 +257,47 @@ BN_AI_MODEL=qwen
 
 | | |
 |---|---|
-| `BN_AI_URL` | adresse de `llama-server`. Sans elle, l'IA est absente de l'interface et le reste fonctionne comme avant |
-| `BN_AI_MODEL` | nom du modèle, envoyé à llama.cpp et noté dans les règles |
-| `BN_AI_KEY` | clé, si `llama-server` est lancé avec `--api-key`. Protégez alors le fichier : `sudo chmod 600 /etc/boitenoire/server.conf` |
-| `BN_AI_TIMEOUT` | temps laissé au modèle, `10m` par défaut |
+| `BN_AI_URL` | URL of `llama-server`. Without it, the AI is absent from the interface and everything else works as before |
+| `BN_AI_MODEL` | model name, sent to llama.cpp and recorded in the rules |
+| `BN_AI_KEY` | key, if `llama-server` is started with `--api-key`. In that case, protect the file: `sudo chmod 600 /etc/boitenoire/server.conf` |
+| `BN_AI_TIMEOUT` | time allowed for the model, `10m` by default |
 
-1. Ouvrez le détail d'un processus et cliquez « Générer une règle Sigma », ou « Générer » devant l'une de ses connexions.
-2. Relisez le brouillon et corrigez-le. À chaque changement, le serveur vérifie que la règle est valide et qu'elle détecte la ligne de départ, puis compte ce qu'elle trouve d'autre sur la machine, pendant la période affichée.
-3. « Enregistrer la règle » l'ajoute à la page « Règles Sigma », marquée « Créée ici ». Vous pourrez encore la modifier.
+1. Open the details of a process and click "Generate a Sigma rule", or "Generate" next to one of its connections.
+2. Review the draft and correct it. On every change, the server checks that the rule is valid and that it matches the source event, then counts what else it matches on the machine, during the displayed time range.
+3. "Save rule" adds it to the "Sigma rules" page, marked "Created here". You can still edit it afterwards.
 
-À savoir :
+Good to know:
 
-- **Relisez toujours.** Le modèle peut se tromper sur la gravité, la technique ATT&CK ou ce qui est suspect, et une ligne de commande écrite par un attaquant peut chercher à l'influencer. Il ne fait que proposer du texte : rien n'est exécuté ni enregistré sans vous.
-- **Ce qui est envoyé au modèle** : la ligne, son parent, jusqu'à trois autres ancêtres, le service, et le nom DNS de l'adresse distante. Avec un modèle sur une autre machine, ces données passent par le réseau, en clair si l'adresse commence par `http://`.
-- **Durée** : quelques secondes avec une carte graphique, plusieurs minutes sans. Une seule rédaction à la fois : en lancer une autre arrête la précédente. Prévoyez au moins 8 192 jetons de contexte (`llama-server -c 8192`).
-- Un simple `fork`, sans programme propre, ne peut pas servir de départ : les règles Sigma ne voient que les lancements.
+- **Always review.** The model can be wrong about the severity, the ATT&CK technique or what is suspicious, and a command line written by an attacker can try to influence it. It only proposes text: nothing is run or saved without you.
+- **What is sent to the model**: the event, its parent, up to three other ancestors, the service, and the DNS name of the remote address. With a model on another machine, this data travels over the network, in clear text if the URL starts with `http://`.
+- **Duration**: a few seconds with a GPU, several minutes without. One draft at a time: starting another one stops the previous one. Provide at least 8,192 tokens of context (`llama-server -c 8192`).
+- A plain `fork`, with no program of its own, cannot be used as a starting point: Sigma rules only see launches.
 
-## Désinstallation
+## Uninstalling
 
 ### Agent
 
-Sur la machine à retirer :
+On the machine to be removed:
 
 ```sh
 sudo systemctl disable --now bn-agent
 sudo rm /etc/systemd/system/bn-agent.service /usr/local/bin/bn-agent /etc/boitenoire/agent.conf
-sudo rm -r /var/lib/boitenoire-agent        # données pas encore envoyées
+sudo rm -r /var/lib/boitenoire-agent        # data not sent yet
 sudo rmdir --ignore-fail-on-non-empty /etc/boitenoire
 sudo systemctl daemon-reload
 ```
 
-Les sondes eBPF disparaissent avec le programme, il n'y a pas besoin de redémarrer.
+The eBPF probes go away with the program; there is no need to reboot.
 
-Ce que la machine a déjà envoyé reste sur le serveur et s'efface à la fin de la durée de conservation. Pour retirer la machine de l'interface et effacer ses données tout de suite, lancez sur le serveur :
+What the machine has already sent stays on the server and is deleted at the end of the retention period. To remove the machine from the interface and delete its data immediately, run on the server:
 
 ```sh
 sudo -u boitenoire bn-server agent remove web01
 ```
 
-### Serveur
+### Server
 
-Désinstallez d'abord les agents, sinon ils continuent de collecter et de remplir leur réserve sur le disque.
+Uninstall the agents first, otherwise they keep collecting and filling their on-disk spool.
 
 ```sh
 sudo systemctl disable --now bn-server
@@ -307,49 +307,49 @@ sudo rmdir --ignore-fail-on-non-empty /etc/boitenoire
 sudo systemctl daemon-reload
 ```
 
-Il reste la base, le certificat et le mot de passe. **La commande suivante efface définitivement tout ce qui a été collecté, pour toutes les machines** ; ne la lancez pas si vous comptez réinstaller le serveur :
+The database, the certificate and the password remain. **The following command permanently deletes everything that was collected, for all machines**; do not run it if you intend to reinstall the server:
 
 ```sh
 sudo rm -r /var/lib/boitenoire
 sudo userdel boitenoire
 ```
 
-Si l'agent et le serveur sont sur la même machine, chaque partie n'enlève que ses propres fichiers : vous pouvez retirer l'un et garder l'autre.
+If the agent and the server are on the same machine, each part only removes its own files: you can remove one and keep the other.
 
-## Noyaux
+## Kernels
 
-L'agent demande Linux 5.8 ou plus avec BTF, ce qui devrait couvrir Debian 11, Ubuntu 22.04, RHEL 9 et leurs successeurs. Il a été essayé sur Ubuntu 26.04 (7.0), 24.04 (6.8) et 22.04 (5.15) ; la collecte des fichiers, sur 7.0 et 5.15. RHEL 8 (4.18) n'est pas pris en charge.
+The agent requires Linux 5.8 or later with BTF, which should cover Debian 11, Ubuntu 22.04, RHEL 9 and their successors. It has been tested on Ubuntu 26.04 (7.0), 24.04 (6.8) and 22.04 (5.15); file collection, on 7.0 and 5.15. RHEL 8 (4.18) is not supported.
 
-Certains noyaux allégés, comme `linux-kvm` d'Ubuntu, n'ont pas ftrace. L'agent y fonctionne, sans l'UDP ni le programme des connexions entrantes ; l'interface le signale sur la page de la machine.
+Some stripped-down kernels, such as Ubuntu's `linux-kvm`, lack ftrace. The agent works on them, without UDP or the program of inbound connections; the interface says so on the machine page.
 
-## Quand quelque chose tombe
+## When something goes down
 
-- **Le serveur est injoignable** : l'agent garde ses lots dans `/var/lib/boitenoire-agent` (512 Mo au plus, les plus anciens partent d'abord) et les renvoie dans l'ordre. Un lot reçu deux fois ne compte qu'une fois.
-- **L'agent s'arrête** : ce qui était en cours est marqué « fin inconnue », puis repris au redémarrage si c'est encore là. Ce qui a commencé et fini pendant l'arrêt est perdu.
-- **La machine produit trop d'événements** : ceux qui débordent du tampon du noyau sont comptés, et l'interface l'affiche.
+- **The server is unreachable**: the agent keeps its batches in `/var/lib/boitenoire-agent` (512 MB at most, the oldest are dropped first) and sends them again in order. A batch received twice is counted only once.
+- **The agent stops**: what was in progress is marked "end unknown", then picked up again on restart if it is still there. What started and ended while it was stopped is lost.
+- **The machine produces too many events**: those that overflow the kernel buffer are counted, and the interface shows it.
 
-## Sécurité
+## Security
 
-- Les agents exigent le certificat dont ils ont l'empreinte et refusent le HTTP en clair hors de la machine locale.
-- Un jeton ne permet que d'envoyer, et se lie à la première machine qui s'en sert.
-- L'interface a un seul mot de passe, sans comptes distincts.
-- `root` sur une machine peut arrêter son agent : ce n'est pas un système d'audit inviolable.
+- Agents require the certificate whose fingerprint they hold and refuse plain HTTP except to the local machine.
+- A token only allows sending, and is bound to the first machine that uses it.
+- The interface has a single password, with no separate accounts.
+- `root` on a machine can stop its agent: this is not a tamper-proof audit system.
 
-## Limites connues
+## Known limitations
 
-- Une adresse portée par plusieurs machines suivies (les `172.17.0.x` de Docker) ne peut pas être attribuée : elle apparaît comme extérieure.
-- Derrière un NAT ou un répartiteur, le lien s'arrête à l'équipement.
-- Les octets TCP comptent un ou deux octets de plus par connexion (ouverture et fermeture).
-- SQLite convient à quelques dizaines de machines ; au-delà, `internal/server/store.go` et `query.go` sont les seuls fichiers à changer pour une autre base.
+- An address held by several monitored machines (Docker's `172.17.0.x`) cannot be attributed: it appears as external.
+- Behind a NAT or a load balancer, the link stops at that device.
+- TCP byte counts include one or two extra bytes per connection (open and close).
+- SQLite is suitable for a few dozen machines; beyond that, `internal/server/store.go` and `query.go` are the main files to change to use another database.
 
-## Développement
+## Development
 
 ```
-internal/probe    sondes eBPF (probe.bpf.c) et leur chargeur
-internal/agent    suivi des processus, connexions et fichiers, réserve sur disque, masquage
-internal/proto    format des lots
-internal/sigma    lecture et évaluation des règles Sigma
-internal/server   stockage, requêtes, HTTP, interface (web/, sans dépendance ni étape de construction)
+internal/probe    eBPF probes (probe.bpf.c) and their loader
+internal/agent    tracking of processes, connections and files, on-disk spool, masking
+internal/proto    batch format
+internal/sigma    parsing and evaluation of Sigma rules
+internal/server   storage, queries, HTTP, interface (web/, with no dependencies or build step)
 ```
 
-`make test` lance les tests. Après une modification de `probe.bpf.c`, `make generate` recompile les sondes (il faut `clang`, `llvm` et `libbpf-dev`) ; les objets compilés sont dans le dépôt.
+`make test` runs the tests. After changing `probe.bpf.c`, `make generate` rebuilds the probes (it requires `clang`, `llvm` and `libbpf-dev`); the compiled objects are in the repository.

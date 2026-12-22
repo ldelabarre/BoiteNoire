@@ -27,7 +27,7 @@ func (a *Agent) paths() (out []string) {
 }
 
 func TestFilesKept(t *testing.T) {
-	a := fileAgent(t, "", "+/srv/secrets/", "/home/*/.cache/:/tmp/bruit*")
+	a := fileAgent(t, "", "+/srv/secrets/", "/home/*/.cache/:/tmp/noise*")
 	for _, e := range []probe.File{
 		{Op: probe.FileRead, Path: "/etc/shadow"},
 		{Op: probe.FileRead, Path: "/copie/etc/shadow"},
@@ -35,7 +35,7 @@ func TestFilesKept(t *testing.T) {
 		{Op: probe.FileRead, Path: "/srv/secrets/a"},
 		{Op: probe.FileWrite, Path: "/home/luis/.cache/a/b"},
 		{Op: probe.FileWrite, Path: "/home/luis/.cachette"},
-		{Op: probe.FileWrite, Path: "/tmp/bruit1"},
+		{Op: probe.FileWrite, Path: "/tmp/noise1"},
 		{Op: probe.FileRename, Path: "/home/luis/.cache/x", Old: "/etc/x"},
 		{Op: probe.FileWrite, Path: "/proc/12/oom_score_adj"},
 		{Op: probe.FileWrite, Path: "/proc/sys/kernel/core_pattern"},
@@ -55,16 +55,16 @@ func TestFilesGrouped(t *testing.T) {
 		a.file(&probe.File{Op: probe.FileCreate, Path: fmt.Sprint("/srv/x/", i)})
 		a.file(&probe.File{Op: probe.FileCreate, Path: fmt.Sprint("/etc/x/", i)})
 	}
-	for range 5 { // déjà cité : garde sa ligne
+	for range 5 { // already listed: keeps its row
 		a.file(&probe.File{Op: probe.FileCreate, Path: "/srv/x/0"})
 	}
 	got := a.paths()
 	if len(got) != 3*filesPerDir+filesPerDir+1 || !slices.Contains(got, "create /srv/x/ 200") || !slices.Contains(got, "create /srv/x/0 6") {
-		t.Errorf("%d lignes", len(got))
+		t.Errorf("%d rows", len(got))
 	}
 }
 
-// Une nouvelle tranche fait de nouvelles lignes, sans toucher aux anciennes.
+// A new time slice makes new rows, without touching the old ones.
 func TestFilesSpan(t *testing.T) {
 	a := fileAgent(t, "1", "", "")
 	for _, s := range []uint64{0, 1, 400} {
@@ -76,9 +76,9 @@ func TestFilesSpan(t *testing.T) {
 }
 
 func TestParseFiles(t *testing.T) {
-	for _, x := range [][3]string{{"oui", "", ""}, {"", "etc/shadow", ""}, {"", "/home/*/*", ""}, {"", "/", ""}, {"", "/a[", ""}, {"", "", "tmp/"}} {
+	for _, x := range [][3]string{{"yes", "", ""}, {"", "etc/shadow", ""}, {"", "/home/*/*", ""}, {"", "/", ""}, {"", "/a[", ""}, {"", "", "tmp/"}} {
 		if _, err := ParseFiles(x[0], x[1], x[2]); err == nil {
-			t.Errorf("%q accepté", x)
+			t.Errorf("%q accepted", x)
 		}
 	}
 	if c, err := ParseFiles("all", "/etc/shadow : /srv/k/*", ""); err != nil || len(c.Reads) != 2 || !c.AllReads || c.mode() != "all" {

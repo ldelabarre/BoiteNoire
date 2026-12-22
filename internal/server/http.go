@@ -32,16 +32,16 @@ const (
 type Server struct {
 	Store   *Store
 	Version string
-	Secure  bool // servi en HTTPS, directement ou derrière un relais
+	Secure  bool // served over HTTPS, directly or behind a proxy
 
-	AI *AI // modèle qui rédige des règles ; nil : pas configuré
+	AI *AI // model that drafts rules; nil: not configured
 
 	mu       sync.Mutex
 	sessions map[string]time.Time
 	fails    map[string][]time.Time
 
-	running  sync.Mutex // une seule exécution de règles à la fois
-	checking sync.Mutex // de même pour le contrôle d'un brouillon
+	running  sync.Mutex // a single rule run at a time
+	checking sync.Mutex // likewise for checking a draft
 	draft    draftJob
 }
 
@@ -55,7 +55,7 @@ func (s *Server) Handler() http.Handler {
 	get := func(p string, f func(r *http.Request, q *query) (any, error)) {
 		m.HandleFunc("GET "+p, func(w http.ResponseWriter, r *http.Request) {
 			if !s.authed(r) {
-				fail(w, http.StatusUnauthorized, "connexion nécessaire")
+				fail(w, http.StatusUnauthorized, "login required")
 				return
 			}
 			q := &query{r: r}
@@ -65,10 +65,10 @@ func (s *Server) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, q.err.Error())
 			case r.Context().Err() != nil:
 			case err != nil:
-				log.Printf("%s : %v", r.URL.Path, err)
-				fail(w, http.StatusInternalServerError, "erreur du serveur, voir son journal")
+				log.Printf("%s: %v", r.URL.Path, err)
+				fail(w, http.StatusInternalServerError, "server error, see the server log")
 			case v == nil:
-				fail(w, http.StatusNotFound, "introuvable")
+				fail(w, http.StatusNotFound, "not found")
 			default:
 				reply(w, v)
 			}
@@ -166,7 +166,7 @@ func fail(w http.ResponseWriter, code int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-// ---- paramètres ----
+// ---- parameters ----
 
 type query struct {
 	r   *http.Request
@@ -180,7 +180,7 @@ func (q *query) int(k string, def int64) int64 {
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < 0 {
-		q.err = errors.New("paramètre " + k + " invalide")
+		q.err = errors.New("invalid parameter " + k)
 	}
 	return n
 }
@@ -190,7 +190,7 @@ func (q *query) window() (from, to int64) {
 	to = q.int("to", now)
 	from = q.int("from", to-3600000)
 	if q.err == nil && (from >= to || to > now+366*86400000) {
-		q.err = errors.New("période invalide")
+		q.err = errors.New("invalid time range")
 	}
 	return from, to
 }
@@ -201,12 +201,12 @@ func (q *query) filter() Filter {
 		Limit: int(min(q.int("limit", 200), 1000)), Offset: int(q.int("offset", 0))}
 	f.From, f.To = q.window()
 	if len(f.Q) > 200 {
-		q.err = errors.New("recherche trop longue")
+		q.err = errors.New("search query too long")
 	}
 	return f
 }
 
-// ---- réception ----
+// ---- ingestion ----
 
 func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UnixMilli()
@@ -217,15 +217,15 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		log.Printf("réception : %v", err)
-		http.Error(w, "erreur du serveur", http.StatusInternalServerError)
+		log.Printf("ingest: %v", err)
+		http.Error(w, "server error", http.StatusInternalServerError)
 		return
 	}
 	var body io.Reader = http.MaxBytesReader(w, r.Body, proto.MaxBody)
 	if r.Header.Get("Content-Encoding") == "gzip" {
 		z, err := gzip.NewReader(body)
 		if err != nil {
-			http.Error(w, "gzip illisible", http.StatusBadRequest)
+			http.Error(w, "unreadable gzip", http.StatusBadRequest)
 			return
 		}
 		body = z
@@ -236,16 +236,16 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		var ne net.Error
 		switch {
 		case lim.N <= 0:
-			http.Error(w, "lot trop gros", http.StatusRequestEntityTooLarge)
-		case errors.As(err, &ne): // coupure : l'agent doit réessayer
-			http.Error(w, "lecture interrompue", http.StatusRequestTimeout)
+			http.Error(w, "batch too large", http.StatusRequestEntityTooLarge)
+		case errors.As(err, &ne): // connection cut: the agent must retry
+			http.Error(w, "read interrupted", http.StatusRequestTimeout)
 		default:
-			http.Error(w, "lot illisible : "+err.Error(), http.StatusBadRequest)
+			http.Error(w, "unreadable batch: "+err.Error(), http.StatusBadRequest)
 		}
 		return
 	}
 	if b.Version != proto.Version || b.ID == "" || len(b.ID) > 64 {
-		http.Error(w, "version du protocole inconnue", http.StatusBadRequest)
+		http.Error(w, "unknown protocol version", http.StatusBadRequest)
 		return
 	}
 	var skew int64
@@ -255,8 +255,8 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.Ingest(host, &b, skew); errors.Is(err, errMachine) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 	} else if err != nil {
-		log.Printf("réception de la machine %d : %v", host, err)
-		http.Error(w, "erreur du serveur", http.StatusInternalServerError)
+		log.Printf("ingest from machine %d: %v", host, err)
+		http.Error(w, "server error", http.StatusInternalServerError)
 	} else {
 		w.WriteHeader(http.StatusNoContent)
 	}
@@ -274,8 +274,8 @@ func (s *Server) authed(r *http.Request) bool {
 	return time.Now().Before(s.sessions[hash(c.Value)])
 }
 
-// throttled limite les essais de mot de passe : cinq échecs par minute et par
-// adresse.
+// throttled limits password attempts: five failures per minute and per
+// address.
 func (s *Server) throttled(ip string, failed bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -300,17 +300,17 @@ func (s *Server) throttled(ip string, failed bool) bool {
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if s.throttled(ip, false) {
-		fail(w, http.StatusTooManyRequests, "trop d'essais, réessayez dans une minute")
+		fail(w, http.StatusTooManyRequests, "too many attempts, try again in a minute")
 		return
 	}
 	var in struct{ Password string }
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&in) != nil {
-		fail(w, http.StatusBadRequest, "demande illisible")
+		fail(w, http.StatusBadRequest, "unreadable request")
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(s.Store.passwordHash()), []byte(in.Password)) != nil {
 		s.throttled(ip, true)
-		fail(w, http.StatusForbidden, "mot de passe incorrect")
+		fail(w, http.StatusForbidden, "incorrect password")
 		return
 	}
 	tok, now := rand.Text(), time.Now()

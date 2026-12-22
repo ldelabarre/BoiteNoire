@@ -32,7 +32,7 @@ func newStore(t *testing.T, names ...string) (*Store, []string) {
 	return s, toks
 }
 
-const t0 = int64(1_700_000_040_000) // une minute pile
+const t0 = int64(1_700_000_040_000) // exactly on the minute
 
 func batch(id, machine string, addrs ...string) *proto.Batch {
 	return &proto.Batch{Version: 1, ID: id, SentAt: t0 + 30000, Epoch: 1, Host: proto.Host{MachineID: machine, Name: machine, Addrs: addrs}}
@@ -51,28 +51,28 @@ func TestGraphCountsAnExchangeOnce(t *testing.T) {
 	a.Flows = []proto.Flow{
 		{Minute: t0, Proto: "tcp", RAddr: "10.0.0.2", Port: 5432, Comm: "psql", Conns: 3, Fails: 1, Tx: 10, Rx: 100},
 		{Minute: t0, Proto: "tcp", RAddr: "203.0.113.9", Port: 443, Comm: "curl", Conns: 1, Tx: 5, Rx: 50},
-		{Minute: t0, Proto: "tcp", RAddr: "172.17.0.1", Port: 80, Conns: 9}, // elle-même
+		{Minute: t0, Proto: "tcp", RAddr: "172.17.0.1", Port: 80, Conns: 9}, // itself
 	}
 	b.Flows = []proto.Flow{{Minute: t0, In: true, Proto: "tcp", RAddr: "10.0.0.1", Port: 5432, Comm: "postgres", Conns: 2, Tx: 100, Rx: 10}}
 	ingest(t, s, 1, a)
-	ingest(t, s, 1, a) // le même lot, renvoyé après un accusé perdu
+	ingest(t, s, 1, a) // the same batch, sent again after a lost acknowledgement
 	ingest(t, s, 2, b)
 	g, err := s.Graph(context.Background(), t0, t0+60000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(g) != 2 {
-		t.Fatalf("%d liens, 2 attendus", len(g))
+		t.Fatalf("%d links, want 2", len(g))
 	}
 	e := g[0]
 	if e.Src != 1 || e.Dst != 2 || e.Conns != 3 || e.Fails != 1 || e.Out != 10 || e.Back != 100 || e.Ports[0].Comm != "postgres" {
-		t.Errorf("lien a→b : %+v", e)
+		t.Errorf("link a→b: %+v", e)
 	}
 	if e = g[1]; e.Src != 1 || e.DstIP != "203.0.113.9" || e.Conns != 1 {
-		t.Errorf("lien extérieur : %+v", e)
+		t.Errorf("external link: %+v", e)
 	}
 	if g, _ = s.Graph(context.Background(), t0+3600000, t0+7200000); len(g) != 0 {
-		t.Errorf("liens hors période : %v", g)
+		t.Errorf("links outside the time range: %v", g)
 	}
 }
 
@@ -96,7 +96,7 @@ func TestStatesMergeInAnyOrder(t *testing.T) {
 func TestAgentRestart(t *testing.T) {
 	s, _ := newStore(t, "a")
 	b := batch("1", "m")
-	b.Procs = []proto.Proc{{ID: 1, PID: 1, Start: t0, Cmd: "init"}, {ID: 2, PID: 2, Start: t0, Cmd: "mort pendant l'arrêt"}}
+	b.Procs = []proto.Proc{{ID: 1, PID: 1, Start: t0, Cmd: "init"}, {ID: 2, PID: 2, Start: t0, Cmd: "died while stopped"}}
 	ingest(t, s, 1, b)
 	b = batch("2", "m")
 	b.Epoch, b.SentAt = 2, t0+90000
@@ -120,11 +120,11 @@ func TestSearchAndPeer(t *testing.T) {
 	ingest(t, s, 2, batch("2", "mb", "10.0.0.2"))
 	f := Filter{From: t0, To: t0 + 60000, Limit: 10, Q: "RSYNC 100%_"}
 	if n, l, err := s.Procs(context.Background(), f); err != nil || n != 1 || l[0].ID != 1 {
-		t.Errorf("recherche : %d %v %v", n, l, err)
+		t.Errorf("search: %d %v %v", n, l, err)
 	}
 	f.Q, f.Peer = "", 2
 	if n, l, err := s.Conns(context.Background(), f); err != nil || n != 1 || l[0].Peer != 2 {
-		t.Errorf("distant : %d %v %v", n, l, err)
+		t.Errorf("remote: %d %v %v", n, l, err)
 	}
 }
 
@@ -154,7 +154,7 @@ func TestFiles(t *testing.T) {
 			ids = append(ids, f.ID)
 		}
 		if err != nil || int(n) != len(x.want) || !slices.Equal(ids, x.want) {
-			t.Errorf("%+v : %d %v %v", x, n, ids, err)
+			t.Errorf("%+v: %d %v %v", x, n, ids, err)
 		}
 	}
 	d, err := s.Proc(context.Background(), 1, 5)
@@ -168,11 +168,11 @@ func TestFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n, _, _ := s.Files(context.Background(), Filter{Host: 1, From: t0, To: t0 + 60000}); n != 0 {
-		t.Errorf("%d accès gardés après expiration", n)
+		t.Errorf("%d accesses kept after expiry", n)
 	}
 }
 
-// Une base d'avant la collecte des fichiers doit s'ouvrir et garder ses données.
+// A database older than file collection must open and keep its data.
 func TestOldDatabase(t *testing.T) {
 	dir := t.TempDir()
 	s, err := OpenStore(dir)
@@ -194,7 +194,7 @@ func TestOldDatabase(t *testing.T) {
 		if err != nil || len(h) != 1 || h[0].Files != "" {
 			t.Errorf("%+v %v", h, err)
 		}
-		b := batch(rand.Text(), "m") // d'un ancien agent
+		b := batch(rand.Text(), "m") // from an old agent
 		b.Procs = []proto.Proc{{ID: 5, PID: 5, Start: t0}}
 		ingest(t, s, 1, b)
 		s.Close()
@@ -212,13 +212,13 @@ func TestExpire(t *testing.T) {
 	var n int
 	s.r.QueryRow(`SELECT count(*) FROM procs`).Scan(&n)
 	if n != 2 {
-		t.Errorf("%d processus gardés, 2 attendus", n)
+		t.Errorf("%d processes kept, want 2", n)
 	}
 }
 
 func TestHTTPAccess(t *testing.T) {
 	s, toks := newStore(t, "a")
-	if err := s.SetPassword("un mot de passe"); err != nil {
+	if err := s.SetPassword("some password"); err != nil {
 		t.Fatal(err)
 	}
 	h := (&Server{Store: s}).Handler()
@@ -233,34 +233,34 @@ func TestHTTPAccess(t *testing.T) {
 	}
 	for _, p := range []string{"hosts", "graph", "timeline", "procs", "conns", "listeners", "proc"} {
 		if w := do("GET", "/api/"+p, "", "x", nil); w.Code != 401 {
-			t.Errorf("%s sans session : %d", p, w.Code)
+			t.Errorf("%s without a session: %d", p, w.Code)
 		}
 	}
-	if w := do("POST", "/api/ingest", "bn_faux", "", batch("1", "m1")); w.Code != 401 {
-		t.Errorf("faux jeton : %d", w.Code)
+	if w := do("POST", "/api/ingest", "bn_wrong", "", batch("1", "m1")); w.Code != 401 {
+		t.Errorf("wrong token: %d", w.Code)
 	}
 	if w := do("POST", "/api/ingest", toks[0], "", batch("1", "m1")); w.Code != 204 {
-		t.Errorf("réception : %d %s", w.Code, w.Body)
+		t.Errorf("ingest: %d %s", w.Code, w.Body)
 	}
 	if w := do("POST", "/api/ingest", toks[0], "", batch("2", "m2")); w.Code != 403 {
-		t.Errorf("jeton d'une autre machine : %d", w.Code)
+		t.Errorf("token of another machine: %d", w.Code)
 	}
-	w := do("POST", "/api/login", "", "", map[string]string{"password": "un mot de passe"})
+	w := do("POST", "/api/login", "", "", map[string]string{"password": "some password"})
 	if w.Code != 200 {
-		t.Fatalf("connexion : %d", w.Code)
+		t.Fatalf("login: %d", w.Code)
 	}
 	c := w.Result().Cookies()[0].Value
 	if w := do("GET", "/api/hosts", "", c, nil); w.Code != 200 {
-		t.Errorf("avec session : %d", w.Code)
+		t.Errorf("with a session: %d", w.Code)
 	}
 	do("POST", "/api/logout", "", c, nil)
 	if w := do("GET", "/api/hosts", "", c, nil); w.Code != 401 {
-		t.Errorf("après déconnexion : %d", w.Code)
+		t.Errorf("after logout: %d", w.Code)
 	}
 	for range 5 {
-		do("POST", "/api/login", "", "", map[string]string{"password": "faux"})
+		do("POST", "/api/login", "", "", map[string]string{"password": "wrong"})
 	}
-	if w := do("POST", "/api/login", "", "", map[string]string{"password": "un mot de passe"}); w.Code != 429 {
-		t.Errorf("sixième essai : %d", w.Code)
+	if w := do("POST", "/api/login", "", "", map[string]string{"password": "some password"}); w.Code != 429 {
+		t.Errorf("sixth attempt: %d", w.Code)
 	}
 }

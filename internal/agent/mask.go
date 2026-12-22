@@ -17,8 +17,8 @@ var (
 	userPass   = regexp.MustCompile(`^([^:/\s]+):.+$`)
 )
 
-// commandLine assemble les arguments comme on les taperait, secrets masqués.
-// Le masquage est fait avant l'envoi : le serveur ne reçoit jamais la valeur.
+// commandLine joins the arguments as one would type them, with secrets masked.
+// Masking happens before sending: the server never receives the value.
 func commandLine(args []string, truncated bool) string {
 	prog := ""
 	if len(args) > 0 {

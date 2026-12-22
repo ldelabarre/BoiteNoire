@@ -18,21 +18,21 @@ import (
 	"boitenoire/internal/sigma"
 )
 
-// fakeLLM joue llama.cpp : il rend ces réponses l'une après l'autre, puis la dernière.
+// fakeLLM plays llama.cpp: it returns these answers one after the other, then the last one.
 func fakeLLM(t *testing.T, answers ...string) (*AI, *[]string) {
 	t.Helper()
 	var asked []string
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer cle" {
-			t.Errorf("demande inattendue : %s %v", r.URL, r.Header)
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer key" {
+			t.Errorf("unexpected request: %s %v", r.URL, r.Header)
 		}
 		a := answers[min(len(asked), len(answers)-1)]
 		asked = append(asked, string(b))
 		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": message{"assistant", a}}}})
 	}))
 	t.Cleanup(h.Close)
-	ai, err := NewAI(h.URL, "essai", "cle", 5*time.Second)
+	ai, err := NewAI(h.URL, "trial", "key", 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +58,11 @@ func attack(t *testing.T) *Store {
 	return s
 }
 
-const goodDraft = `{"titre":"Shell: \"distant\"\ncondition: x","description":"d","conditions":[
- {"champ":"Image","comparaison":"finit_par","valeurs":["/bash"]},
- {"champ":"CommandLine","comparaison":"contient","valeurs":["ls *.txt"]},
- {"champ":"CommandLine","comparaison":"contient","valeurs":["/dev/tcp/","/dev/udp/"]}],
- "gravite":"high","attack":["attack.t1059.004","T1059: n'importe quoi"],"fausses_alertes":[]}`
+const goodDraft = `{"title":"Shell: \"remote\"\ncondition: x","description":"d","conditions":[
+ {"field":"Image","comparison":"ends_with","values":["/bash"]},
+ {"field":"CommandLine","comparison":"contains","values":["ls *.txt"]},
+ {"field":"CommandLine","comparison":"contains","values":["/dev/tcp/","/dev/udp/"]}],
+ "severity":"high","attack":["attack.t1059.004","T1059: whatever"],"false_positives":[]}`
 
 func TestDraftFromProcess(t *testing.T) {
 	s := attack(t)
@@ -72,32 +72,32 @@ func TestDraftFromProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrong := strings.Replace(goodDraft, "/bash", "/zsh", 1)
-	ai, asked := fakeLLM(t, "<think>{hum}</think>```json\n"+wrong+"\n```", goodDraft)
+	ai, asked := fakeLLM(t, "<think>{hmm}</think>```json\n"+wrong+"\n```", goodDraft)
 	src, err := ai.Draft(context.Background(), l)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*asked) != 2 || !strings.Contains((*asked)[1], "Image finit_par /zsh") {
-		t.Errorf("la condition fausse n'a pas été signalée au modèle : %d demandes", len(*asked))
+	if len(*asked) != 2 || !strings.Contains((*asked)[1], "Image ends_with /zsh") {
+		t.Errorf("the false condition was not reported to the model: %d requests", len(*asked))
 	}
 	r, err := sigma.Parse([]byte(src))
-	if err != nil || r.Support != sigma.Full || r.Level != "high" || r.Title != `Shell: "distant" condition: x` || len(r.Tags) != 1 {
+	if err != nil || r.Support != sigma.Full || r.Level != "high" || r.Title != `Shell: "remote" condition: x` || len(r.Tags) != 1 {
 		t.Fatalf("%v %+v\n%s", err, r, src)
 	}
-	// L'étoile de la commande est du texte : a.txt ne doit pas être reconnu.
+	// The asterisk in the command is text: a.txt must not match.
 	c, err := s.CheckDraft(context.Background(), src, o, t0-1000, t0+60000)
 	if err != nil || !c.Match || c.Others != 0 {
 		t.Errorf("%v %+v", err, c)
 	}
 	c, _ = s.CheckDraft(context.Background(), strings.Replace(src, `ls \*.txt`, "ls *.txt", 1), o, t0-1000, t0+60000)
 	if !c.Match || c.Others != 1 || c.Procs[0].ID != 3 {
-		t.Errorf("avec un joker : %+v", c)
+		t.Errorf("with a wildcard: %+v", c)
 	}
 	if c, _ = s.CheckDraft(context.Background(), windowsRule, o, t0, t0+1); c.Error == "" {
-		t.Error("règle pour Windows acceptée")
+		t.Error("Windows rule accepted")
 	}
 	if c, _ = s.CheckDraft(context.Background(), portRule, o, t0, t0+1); c.Error != "" || c.Match {
-		t.Errorf("règle réseau sur un programme : %+v", c)
+		t.Errorf("network rule on a program: %+v", c)
 	}
 }
 
@@ -108,13 +108,13 @@ func TestDraftFromConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ai, asked := fakeLLM(t, `{"titre":"t","description":"d","conditions":[{"champ":"DestinationPort","comparaison":"egal","valeurs":["4444"]},{"champ":"Initiated","comparaison":"egal","valeurs":["true"]}],"gravite":"low","attack":[],"fausses_alertes":["x"]}`)
+	ai, asked := fakeLLM(t, `{"title":"t","description":"d","conditions":[{"field":"DestinationPort","comparison":"equals","values":["4444"]},{"field":"Initiated","comparison":"equals","values":["true"]}],"severity":"low","attack":[],"false_positives":["x"]}`)
 	src, err := ai.Draft(context.Background(), l)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains((*asked)[0], "SourcePort") {
-		t.Error("le port source, qui change à chaque fois, est proposé au modèle")
+		t.Error("the source port, which changes every time, is offered to the model")
 	}
 	c, err := s.CheckDraft(context.Background(), src, o, t0-1000, t0+60000)
 	if err != nil || !c.Match || c.Others != 1 || c.Conns[0].ID != 2 {
@@ -125,27 +125,27 @@ func TestDraftFromConnection(t *testing.T) {
 func TestSaveDraft(t *testing.T) {
 	s, _ := newStore(t)
 	importAll(t, s, shellRule)
-	id, err := s.SaveDraft(portRule, "essai")
+	id, err := s.SaveDraft(portRule, "trial")
 	if err != nil {
 		t.Fatal(err)
 	}
 	l, _ := s.SigmaRules(context.Background())
-	if len(l) != 2 || l[0].ID != id || l[0].Made != "essai" || l[1].Made != "" {
+	if len(l) != 2 || l[0].ID != id || l[0].Made != "trial" || l[1].Made != "" {
 		t.Errorf("%+v", l)
 	}
-	for _, src := range []string{strings.Replace(shellRule, "nginx", "autre", 1), "title: x", portRule + "---\n" + shellRule} {
-		if _, err := s.SaveDraft(src, "essai"); err == nil {
-			t.Errorf("enregistrée :\n%s", src)
+	for _, src := range []string{strings.Replace(shellRule, "nginx", "other", 1), "title: x", portRule + "---\n" + shellRule} {
+		if _, err := s.SaveDraft(src, "trial"); err == nil {
+			t.Errorf("saved:\n%s", src)
 		}
 	}
 	if src, _ := s.SigmaSource(context.Background(), l[1].ID); src != shellRule {
-		t.Error("une règle importée a été remplacée")
+		t.Error("an imported rule was replaced")
 	}
 }
 
 func TestDraftHTTP(t *testing.T) {
 	s := attack(t)
-	if err := s.SetPassword("un mot de passe"); err != nil {
+	if err := s.SetPassword("some password"); err != nil {
 		t.Fatal(err)
 	}
 	var h http.Handler
@@ -162,40 +162,40 @@ func TestDraftHTTP(t *testing.T) {
 		json.NewDecoder(bytes.NewReader(w.Body.Bytes())).Decode(&m)
 		return w.Code, m
 	}
-	login := func() { do("POST", "/api/login", `{"password":"un mot de passe"}`) }
+	login := func() { do("POST", "/api/login", `{"password":"some password"}`) }
 
 	h = (&Server{Store: s}).Handler()
 	login()
 	if c, _ := do("POST", "/api/sigma/draft", `{"host":1,"proc":2}`); c == 200 {
-		t.Error("rédaction possible sans IA")
+		t.Error("drafting possible without AI")
 	}
 	if _, m := do("GET", "/api/hosts", ""); m["ai"] != "" {
-		t.Errorf("IA annoncée : %v", m["ai"])
+		t.Errorf("AI advertised: %v", m["ai"])
 	}
 
-	// Modifier une règle ne demande pas d'IA.
+	// Editing a rule does not require AI.
 	importAll(t, s, portRule)
 	edit, _ := json.Marshal(map[string]any{"rule": ruleIDs(t, s)[0], "source": portRule + "level: low\n"})
 	if c, m := do("POST", "/api/sigma/save", string(edit)); c != 200 {
-		t.Errorf("modification : %d %v", c, m)
+		t.Errorf("edit: %d %v", c, m)
 	}
 	if c, m := do("POST", "/api/sigma/check", `{"host":1,"from":1,"to":2,"source":"title: x"}`); c != 200 || m["error"] == "" {
-		t.Errorf("contrôle : %d %v", c, m)
+		t.Errorf("check: %d %v", c, m)
 	}
 	if c, _ := do("POST", "/api/sigma/save", `{"source":"title: x"}`); c != 400 {
-		t.Errorf("nouvelle règle sans IA : %d", c)
+		t.Errorf("new rule without AI: %d", c)
 	}
 
 	ai, _ := fakeLLM(t, goodDraft)
 	h, cookie = (&Server{Store: s, AI: ai}).Handler(), "x"
 	for _, p := range [][2]string{{"POST", "draft"}, {"GET", "draft"}, {"POST", "draft/cancel"}, {"POST", "check"}, {"POST", "save"}} {
 		if c, _ := do(p[0], "/api/sigma/"+p[1], "{}"); c != 401 {
-			t.Errorf("%s sans session : %d", p[1], c)
+			t.Errorf("%s without a session: %d", p[1], c)
 		}
 	}
 	login()
 	if c, _ := do("POST", "/api/sigma/draft", `{"host":1,"proc":4}`); c != 404 {
-		t.Errorf("règle à partir d'un fork : %d", c)
+		t.Errorf("rule from a fork: %d", c)
 	}
 	wait := func(id any) map[string]any {
 		for range 100 {
@@ -204,7 +204,7 @@ func TestDraftHTTP(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
-		t.Fatal("rédaction sans fin")
+		t.Fatal("drafting never ends")
 		return nil
 	}
 	_, m := do("POST", "/api/sigma/draft", `{"host":1,"proc":2}`)
@@ -213,16 +213,16 @@ func TestDraftHTTP(t *testing.T) {
 	}
 	body, _ := json.Marshal(map[string]any{"source": m["source"]})
 	if c, m := do("POST", "/api/sigma/save", string(body)); c != 200 || m["id"] == nil {
-		t.Errorf("enregistrement : %d %v", c, m)
+		t.Errorf("save: %d %v", c, m)
 	}
 	if c, _ := do("POST", "/api/sigma/save", string(body)); c != 400 {
-		t.Errorf("enregistrée deux fois : %d", c)
+		t.Errorf("saved twice: %d", c)
 	}
 
-	// Modèle injoignable, puis trop lent.
+	// Model unreachable, then too slow.
 	ai.url = "http://127.0.0.1:1/v1/chat/completions"
 	_, m = do("POST", "/api/sigma/draft", `{"host":1,"proc":2}`)
-	if m = wait(m["id"]); !strings.Contains(m["error"].(string), "injoignable") {
+	if m = wait(m["id"]); !strings.Contains(m["error"].(string), "unreachable") {
 		t.Errorf("%v", m)
 	}
 	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.ReadAll(r.Body); <-r.Context().Done() }))
@@ -237,30 +237,30 @@ func TestDraftHTTP(t *testing.T) {
 	id := m["id"].(string)
 	do("POST", "/api/sigma/draft/cancel", `{"id":"`+id+`"}`)
 	if m = wait(id); m["error"] == "" {
-		t.Error("rédaction annulée mais toujours là")
+		t.Error("drafting cancelled but still there")
 	}
 }
 
 func TestNewAI(t *testing.T) {
 	for in, want := range map[string]string{
-		"http://127.0.0.1:8080":                    "http://127.0.0.1:8080/v1/chat/completions",
-		"http://127.0.0.1:8080/":                   "http://127.0.0.1:8080/v1/chat/completions",
-		"http://h/v1/":                             "http://h/v1/chat/completions",
-		"https://h/llm/v1/chat/completions":        "https://h/llm/v1/chat/completions",
-		"127.0.0.1:8080":                           "",
-		"http://127.0.0.1:8080      # commentaire": "",
+		"http://127.0.0.1:8080":                "http://127.0.0.1:8080/v1/chat/completions",
+		"http://127.0.0.1:8080/":               "http://127.0.0.1:8080/v1/chat/completions",
+		"http://h/v1/":                         "http://h/v1/chat/completions",
+		"https://h/llm/v1/chat/completions":    "https://h/llm/v1/chat/completions",
+		"127.0.0.1:8080":                       "",
+		"http://127.0.0.1:8080      # comment": "",
 	} {
 		a, err := NewAI(in, "", "", time.Minute)
 		if want == "" && err == nil || want != "" && (err != nil || a.url != want) {
-			t.Errorf("%q : %+v %v", in, a, err)
+			t.Errorf("%q: %+v %v", in, a, err)
 		}
 	}
 	if a, err := NewAI("", "x", "", 0); a != nil || err != nil || a.name() != "" {
-		t.Error("sans adresse, il ne doit pas y avoir d'IA")
+		t.Error("with no URL, there must be no AI")
 	}
 }
 
-// Une base d'avant les règles créées ici doit s'ouvrir, et garder ses règles.
+// A database older than rules created here must open, and keep its rules.
 func TestOldRulesTable(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "boitenoire.db"))
@@ -292,7 +292,7 @@ func TestWithoutIP(t *testing.T) {
 		"python3.11 -m http":          "python3.11 -m http",
 	} {
 		if got := withoutIP(in); got != want {
-			t.Errorf("%q : %q, attendu %q", in, got, want)
+			t.Errorf("%q: %q, want %q", in, got, want)
 		}
 	}
 }
@@ -305,33 +305,33 @@ func TestEditRule(t *testing.T) {
 	for _, r := range l {
 		id[r.Title] = r.ID
 	}
-	shell, port := id["Shell lancé par un serveur web"], id["Port 4444"]
+	shell, port := id["Shell launched by a web server"], id["Port 4444"]
 	mine := strings.Replace(shellRule, "level: high", "level: low", 1)
 	if err := s.EditRule(shell, mine); err != nil {
 		t.Fatal(err)
 	}
-	// portRule n'a pas d'id : changer son titre ne doit pas la dédoubler à l'import.
-	if err := s.EditRule(port, strings.Replace(portRule, "Port 4444", "Port suspect", 1)); err != nil {
+	// portRule has no id: changing its title must not duplicate it on import.
+	if err := s.EditRule(port, strings.Replace(portRule, "Port 4444", "Suspicious port", 1)); err != nil {
 		t.Fatal(err)
 	}
-	for name, src := range map[string]string{"invalide": "title: x", "identifiant pris": strings.Replace(mine, "AAAA", "ffff", 1)} {
+	for name, src := range map[string]string{"invalid": "title: x", "identifier taken": strings.Replace(mine, "AAAA", "ffff", 1)} {
 		if err := s.EditRule(shell, src); !errors.As(err, new(errDraft)) {
-			t.Errorf("%s : %v", name, err)
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 	if err := s.EditRule(99, mine); !errors.As(err, new(errDraft)) {
-		t.Errorf("règle inconnue : %v", err)
+		t.Errorf("unknown rule: %v", err)
 	}
 	if r := importAll(t, s, shellRule, portRule, fileRule+"level: low\n"); r.Kept != 2 || r.Updated != 1 || r.Added != 0 {
-		t.Errorf("réimport : %+v", r)
+		t.Errorf("reimport: %+v", r)
 	}
 	if src, _ := s.SigmaSource(context.Background(), shell); src != mine {
-		t.Error("la modification a été perdue à l'import")
+		t.Error("the edit was lost on import")
 	}
 
-	// Une règle faite ici n'a pas d'autre éditeur : un import la remplace.
+	// A rule made here has no other publisher: an import replaces it.
 	own := strings.Replace(shellRule, "AAAA", "bbbb", 1)
-	n, err := s.SaveDraft(own, "essai")
+	n, err := s.SaveDraft(own, "trial")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,15 +339,15 @@ func TestEditRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if r := importAll(t, s, own); r.Updated != 1 {
-		t.Errorf("import d'une règle créée ici : %+v", r)
+		t.Errorf("import of a rule created here: %+v", r)
 	}
 	for _, r := range ruleList(t, s) {
-		if r.ID == n && (r.Made != "essai" || r.Edited != "") || r.ID == shell && r.Edited == "" {
+		if r.ID == n && (r.Made != "trial" || r.Edited != "") || r.ID == shell && r.Edited == "" {
 			t.Errorf("%+v", r)
 		}
 	}
 
-	// Sans ligne de départ, tout est compté ; sans machine, rien.
+	// With no source event, everything is counted; with no machine, nothing.
 	any := strings.Replace(portRule, "Image|endswith: /nc", "Image|endswith: /bash", 1)
 	c, err := s.CheckDraft(context.Background(), any, Origin{Host: 1}, t0-1000, t0+60000)
 	if err != nil || c.Others != 2 || c.Match {

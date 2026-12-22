@@ -14,7 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// ---- logique à trois valeurs ----
+// ---- three-valued logic ----
 
 type tri int8
 
@@ -24,7 +24,7 @@ const (
 	yes
 )
 
-// Valeurs qu'un nœud peut prendre, tous événements confondus.
+// Values that a node can take, across all events.
 const (
 	canFalse = 1 << iota
 	canUnknown
@@ -93,10 +93,10 @@ type constant tri
 func (c constant) eval(*Event) tri { return tri(c) }
 func (c constant) can() uint8      { return 1 << c }
 
-// ---- événements ----
+// ---- events ----
 
-// Event porte les champs d'un événement, sous leur nom Sigma. Un champ vide
-// est absent de cet événement-là.
+// Event holds the fields of an event, under their Sigma names. An empty field
+// is absent from that particular event.
 type Event struct{ vals [nFields]value }
 
 type value struct{ raw, low string }
@@ -120,7 +120,7 @@ const (
 	fSourceFilename
 	fPathName
 	fNameType
-	fArgs // a0, a1… : jusqu'à la fin
+	fArgs // a0, a1…: to the end
 	nArgs = 32
 
 	nFields = fArgs + nArgs
@@ -142,7 +142,7 @@ func init() {
 	}
 }
 
-// Fields donne les champs remplis de l'événement, sous leur nom Sigma.
+// Fields returns the non-empty fields of the event, under their Sigma names.
 func (e *Event) Fields(k Kind) map[string]string {
 	m := map[string]string{}
 	for name, f := range fields[k] {
@@ -155,7 +155,7 @@ func (e *Event) Fields(k Kind) map[string]string {
 
 func (e *Event) set(f int, v string) { e.vals[f] = value{v, strings.ToLower(v)} }
 
-// Proc décrit un programme lancé, et son parent s'il est connu.
+// Proc describes a launched program, and its parent if known.
 type Proc struct {
 	Image, Command, User string
 	PID                  int64
@@ -195,11 +195,11 @@ func ExecveEvent(p *Proc) *Event {
 	return e
 }
 
-// Conn décrit une connexion ; la source est celui qui l'ouvre.
+// Conn describes a connection; the source is the side that opens it.
 type Conn struct {
 	Proc             Proc
 	Protocol         string
-	Initiated        bool // ouverte par la machine observée
+	Initiated        bool // opened by the observed machine
 	SrcIP, DstIP     string
 	SrcPort, DstPort int
 }
@@ -218,10 +218,10 @@ func NetworkEvent(c *Conn) *Event {
 	return e
 }
 
-// File décrit un accès à un fichier.
+// File describes a file access.
 type File struct {
 	Proc      Proc
-	Op        string // comme dans proto.File
+	Op        string // as in proto.File
 	Path, Old string
 }
 
@@ -238,8 +238,8 @@ func FileEvent(f *File) *Event {
 	return e
 }
 
-// PathEvents rend les enregistrements PATH qu'auditd écrirait pour cet accès :
-// un renommage en donne deux.
+// PathEvents returns the PATH records that auditd would write for this access:
+// a rename gives two.
 func PathEvents(f *File) []*Event {
 	one := func(name, kind string) *Event {
 		e := &Event{}
@@ -258,9 +258,9 @@ func PathEvents(f *File) []*Event {
 	return []*Event{one(f.Path, "NORMAL")}
 }
 
-// Args redécoupe une ligne de commande telle que l'agent l'écrit : les
-// arguments qui le demandent sont entre apostrophes. Les règles Sigma, elles,
-// attendent les arguments bruts.
+// Args splits a command line as written by the agent: arguments that need it
+// are enclosed in single quotes. Sigma rules, on the other hand, expect the
+// raw arguments.
 func Args(cmd string) []string {
 	if !strings.Contains(cmd, "'") {
 		return strings.Fields(cmd)
@@ -290,7 +290,7 @@ func Args(cmd string) []string {
 		}
 	}
 	if in {
-		return strings.Fields(cmd) // pas une ligne écrite par l'agent
+		return strings.Fields(cmd) // not a line written by the agent
 	}
 	if some {
 		out = append(out, b.String())
@@ -298,7 +298,7 @@ func Args(cmd string) []string {
 	return out
 }
 
-// ---- comparaison d'un champ ----
+// ---- comparing a field ----
 
 type matcher interface{ match(v *value) bool }
 
@@ -326,7 +326,7 @@ func result(b bool) tri {
 	return no
 }
 
-// words cherche dans tous les champs de l'événement.
+// words searches all the fields of the event.
 type words struct {
 	all bool
 	ms  []matcher
@@ -372,7 +372,7 @@ func (c *compiler) item(key string, n *yaml.Node) (node, error) {
 		return wrap(&item{f, all, ms}), nil
 	}
 	if t := map[Kind]string{Execve: "EXECVE", Path: "PATH"}[c.kind]; t != "" && name == "type" {
-		// Le type est connu d'avance : seuls ces deux-là peuvent être reconstitués.
+		// The type is known in advance: only these two can be reconstructed.
 		e := &Event{}
 		e.set(0, t)
 		v := wrap(&item{0, all, ms}).eval(e)
@@ -393,15 +393,15 @@ func matchers(mods []string, n *yaml.Node, anywhere bool) (ms []matcher, all, ne
 	case yaml.SequenceNode:
 		for _, v := range n.Content {
 			if v = deref(v); v.Kind != yaml.ScalarNode {
-				return nil, false, false, errors.New("valeur illisible")
+				return nil, false, false, errors.New("unreadable value")
 			}
 			vals = append(vals, v)
 		}
 	default:
-		return nil, false, false, errors.New("valeur illisible")
+		return nil, false, false, errors.New("unreadable value")
 	}
 	if len(vals) == 0 {
-		return nil, false, false, errors.New("liste de valeurs vide")
+		return nil, false, false, errors.New("empty list of values")
 	}
 	var pre, post, cased, dash bool
 	var kind, flags string
@@ -429,11 +429,11 @@ func matchers(mods []string, n *yaml.Node, anywhere bool) (ms []matcher, all, ne
 		case "base64", "base64offset", "wide", "utf16", "utf16le", "utf16be":
 			enc = append(enc, m)
 		default:
-			return nil, false, false, unsupported("le modificateur « " + m + " » n'est pas pris en charge")
+			return nil, false, false, unsupported("the modifier \"" + m + "\" is not supported")
 		}
 	}
 	if flags != "" && kind != "re" {
-		return nil, false, false, errors.New("modificateur « " + flags[:1] + " » sans « re »")
+		return nil, false, false, errors.New("modifier \"" + flags[:1] + "\" without \"re\"")
 	}
 	for _, v := range vals {
 		s := v.Value
@@ -448,28 +448,28 @@ func matchers(mods []string, n *yaml.Node, anywhere bool) (ms []matcher, all, ne
 			}
 			re, err := regexp.Compile(s)
 			if err != nil {
-				return nil, false, false, unsupported("expression régulière non prise en charge : " + err.Error())
+				return nil, false, false, unsupported("unsupported regular expression: " + err.Error())
 			}
 			ms = append(ms, regex{re})
 			continue
 		case "cidr":
 			p, err := netip.ParsePrefix(s)
 			if err != nil {
-				return nil, false, false, errors.New("réseau « " + s + " » illisible")
+				return nil, false, false, errors.New("unreadable network \"" + s + "\"")
 			}
 			ms = append(ms, cidr{p.Masked()})
 			continue
 		case "exists":
 			b, err := strconv.ParseBool(s)
 			if err != nil {
-				return nil, false, false, errors.New("« exists » attend true ou false")
+				return nil, false, false, errors.New("\"exists\" expects true or false")
 			}
 			ms = append(ms, exists(b))
 			continue
 		case "lt", "lte", "gt", "gte":
 			x, err := strconv.ParseFloat(s, 64)
 			if err != nil {
-				return nil, false, false, errors.New("« " + s + " » n'est pas un nombre")
+				return nil, false, false, errors.New("\"" + s + "\" is not a number")
 			}
 			ms = append(ms, compare{kind, x})
 			continue
@@ -552,15 +552,15 @@ func (c compare) match(v *value) bool {
 	return x >= c.n
 }
 
-// ---- textes et jokers ----
+// ---- text and wildcards ----
 
-// pattern est une suite de textes séparés par des jokers : « * » vaut
-// n'importe quoi, « ? » un caractère.
+// pattern is a series of texts separated by wildcards: "*" stands for
+// anything, "?" for one character.
 type pattern []token
 
 type token struct {
 	text string
-	wild byte // 0, '*' ou '?'
+	wild byte // 0, '*' or '?'
 }
 
 func glob(s string) pattern {
@@ -600,7 +600,7 @@ func (p pattern) match(s string) bool {
 	return rest.search(s)
 }
 
-// cut sépare p à son premier « * ».
+// cut splits p at its first "*".
 func (p pattern) cut() (head, rest pattern, star bool) {
 	for i, t := range p {
 		if t.wild == '*' {
@@ -610,9 +610,9 @@ func (p pattern) cut() (head, rest pattern, star bool) {
 	return p, nil, false
 }
 
-// search cherche p à partir de n'importe quelle position de s. Après un « * »,
-// la première position où passe le morceau suivant est toujours la bonne : pas
-// de retour en arrière, donc pas de motif au coût démesuré.
+// search looks for p starting at any position of s. After a "*", the first
+// position where the next piece fits is always the right one: no
+// backtracking, hence no pattern with a runaway cost.
 func (p pattern) search(s string) bool {
 	head, rest, star := p.cut()
 	switch {
@@ -639,7 +639,7 @@ func (p pattern) search(s string) bool {
 	}
 }
 
-// prefix consomme le début de s avec p, qui n'a pas de « * ».
+// prefix consumes the beginning of s with p, which has no "*".
 func (p pattern) prefix(s string) (rest string, ok bool) {
 	for _, t := range p {
 		switch {
@@ -656,7 +656,7 @@ func (p pattern) prefix(s string) (rest string, ok bool) {
 	return s, true
 }
 
-// skip passe un caractère, pas un octet.
+// skip moves past one character, not one byte.
 func skip(s string) string {
 	_, n := utf8.DecodeRuneInString(s)
 	return s[n:]
@@ -664,7 +664,7 @@ func skip(s string) string {
 
 type text struct {
 	p     pattern
-	part  string // si non vide, il suffit de le trouver quelque part
+	part  string // if not empty, finding it anywhere is enough
 	cased bool
 }
 
@@ -700,11 +700,11 @@ func (p pattern) finish(pre, post, cased bool) matcher {
 	return t
 }
 
-// ---- variantes d'une valeur ----
+// ---- variants of a value ----
 
 var option = regexp.MustCompile(`\B[-/]\b`)
 
-// dashes : les formes d'une option que Windows accepte (-x, /x, –x…).
+// dashes: the forms of an option that Windows accepts (-x, /x, –x…).
 func dashes(s string) (out []string) {
 	for _, d := range []string{"-", "/", "–", "—", "―"} {
 		if x := option.ReplaceAllString(s, d); !slices.Contains(out, x) {
@@ -717,7 +717,7 @@ func dashes(s string) (out []string) {
 func encode(s string, how []string) (out []string, err error) {
 	p := glob(s)
 	if len(p) != 1 || p[0].wild != 0 {
-		return nil, unsupported("un joker dans une valeur encodée n'est pas pris en charge")
+		return nil, unsupported("a wildcard in an encoded value is not supported")
 	}
 	out = []string{p[0].text}
 	for _, h := range how {
@@ -741,8 +741,8 @@ func encode(s string, how []string) (out []string, err error) {
 			case "base64":
 				next = append(next, base64.StdEncoding.EncodeToString([]byte(x)))
 			case "base64offset":
-				// Le texte peut commencer à l'un des trois alignements ; on ne
-				// garde que les caractères qui ne dépendent pas de ce qui l'entoure.
+				// The text can start at any of three alignments; keep only the
+				// characters that do not depend on what surrounds it.
 				for i := range 3 {
 					e := base64.StdEncoding.EncodeToString([]byte(strings.Repeat(" ", i) + x))
 					next = append(next, e[[]int{0, 2, 3}[i]:len(e)-[]int{0, 3, 2}[(len(x)+i)%3]])

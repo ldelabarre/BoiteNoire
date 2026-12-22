@@ -40,7 +40,7 @@ func TestCommandLineKeepsTheRest(t *testing.T) {
 			continue
 		}
 		if got := commandLine(c, false); got != want {
-			t.Errorf("%q -> %s, attendu %s", c, got, want)
+			t.Errorf("%q -> %s, want %s", c, got, want)
 		}
 	}
 }

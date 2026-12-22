@@ -15,36 +15,36 @@ import (
 	"time"
 )
 
-// Noms DNS des adresses extérieures. La réception d'un lot inscrit ses adresses
-// dans la table names ; ResolveNames les cherche en arrière-plan. Rien, ni la
-// réception ni l'affichage, n'attend une réponse DNS.
+// DNS names of external addresses. Ingesting a batch records its addresses in
+// the names table; ResolveNames looks them up in the background. Nothing, neither
+// ingestion nor display, ever waits for a DNS reply.
 
-// Name est le nom trouvé par une recherche inverse. Le propriétaire d'une
-// adresse y met ce qu'il veut : Sure dit que le nom ramène bien à l'adresse.
+// Name is the name found by a reverse lookup. The owner of an address can put
+// anything there: Sure means that the name does resolve back to the address.
 type Name struct {
 	Name string `json:"name"`
 	Sure bool   `json:"sure"`
 }
 
 const (
-	nameTTL     = 24 * time.Hour   // avant de vérifier à nouveau une adresse encore vue
-	nameRetry   = 10 * time.Minute // après une panne, puis quatre fois plus à chaque essai
+	nameTTL     = 24 * time.Hour   // before rechecking an address that is still seen
+	nameRetry   = 10 * time.Minute // after a failure, then four times longer on each attempt
 	nameTries   = 5
 	nameTimeout = 10 * time.Second
 	nameWorkers = 16
 	nameBatch   = 64
 )
 
-// nameable écarte les adresses qui n'ont pas de nom à chercher.
+// nameable rules out addresses that have no name to look up.
 func nameable(addr string) bool {
 	a, err := netip.ParseAddr(addr)
-	return err == nil && a.Unmap().IsGlobalUnicast() // y compris les adresses privées
+	return err == nil && a.Unmap().IsGlobalUnicast() // including private addresses
 }
 
 const wantName = `INSERT INTO names(addr, seen) VALUES(?,?) ON CONFLICT DO UPDATE SET seen=max(seen,excluded.seen)`
 
-// fillNames inscrit, une seule fois, les adresses reçues avant que cette
-// fonction existe.
+// fillNames records, only once, the addresses received before this feature
+// existed.
 func (s *Store) fillNames(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -88,15 +88,15 @@ func column(rows *sql.Rows, err error) (out []string, _ error) {
 	return out, rows.Err()
 }
 
-// ResolveNames cherche les noms qui manquent, jusqu'à la fin de ctx.
+// ResolveNames looks up missing names until ctx is done.
 func (s *Store) ResolveNames(ctx context.Context) {
 	if err := s.fillNames(ctx); err != nil && ctx.Err() == nil {
-		log.Printf("noms DNS : %v", err)
+		log.Printf("DNS names: %v", err)
 	}
 	for {
 		n, err := s.resolveSome(ctx, net.DefaultResolver)
 		if err != nil && ctx.Err() == nil {
-			log.Printf("noms DNS : %v", err)
+			log.Printf("DNS names: %v", err)
 		}
 		if n == nameBatch && err == nil {
 			continue
@@ -109,14 +109,14 @@ func (s *Store) ResolveNames(ctx context.Context) {
 	}
 }
 
-// dns est la partie de net.Resolver utilisée ici.
+// dns is the part of net.Resolver used here.
 type dns interface {
 	LookupAddr(ctx context.Context, addr string) ([]string, error)
 	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
 }
 
-// resolveSome traite une série d'adresses et renvoie leur nombre. Une adresse
-// déjà traitée n'y revient que si on l'a revue depuis, ou après une panne.
+// resolveSome processes a series of addresses and returns their number. An address
+// already processed comes back only if seen again since, or after a failure.
 func (s *Store) resolveSome(ctx context.Context, d dns) (int, error) {
 	now := time.Now()
 	l, err := column(s.r.QueryContext(ctx, `SELECT addr FROM names WHERE due<=? AND (seen>=due OR tries>0)
@@ -137,7 +137,7 @@ func (s *Store) resolveSome(ctx context.Context, d dns) (int, error) {
 		})
 	}
 	wg.Wait()
-	if ctx.Err() != nil { // arrêt du serveur : ces échecs ne disent rien
+	if ctx.Err() != nil { // server shutting down: these failures mean nothing
 		return 0, ctx.Err()
 	}
 	s.mu.Lock()
@@ -151,7 +151,7 @@ func (s *Store) resolveSome(ctx context.Context, d dns) (int, error) {
 	for i, a := range l {
 		if errs[i] == nil {
 			_, err = tx.Exec(`UPDATE names SET name=?, sure=?, tries=0, due=? WHERE addr=?`, names[i].Name, names[i].Sure, settled, a)
-		} else { // le nom déjà connu, s'il y en a un, reste
+		} else { // the name already known, if any, is kept
 			_, err = tx.Exec(`UPDATE names SET tries=CASE WHEN tries+1>=?1 THEN 0 ELSE tries+1 END,
 				due=CASE WHEN tries+1>=?1 THEN ?2 ELSE ?3+(?4<<(2*tries)) END WHERE addr=?5`, nameTries, settled, now.UnixMilli(), nameRetry.Milliseconds(), a)
 		}
@@ -162,8 +162,8 @@ func (s *Store) resolveSome(ctx context.Context, d dns) (int, error) {
 	return len(l), tx.Commit()
 }
 
-// lookup renvoie un nom vide si l'adresse n'en a pas, une erreur si on n'a pas
-// pu le savoir.
+// lookup returns an empty name if the address has none, an error if we could not
+// find out.
 func lookup(ctx context.Context, d dns, addr string) (Name, error) {
 	ip, err := netip.ParseAddr(addr)
 	if err != nil {
@@ -177,7 +177,7 @@ func lookup(ctx context.Context, d dns, addr string) (Name, error) {
 		}
 		return Name{}, err
 	}
-	slices.SortFunc(l, func(a, b string) int { return cmp.Or(len(a)-len(b), strings.Compare(a, b)) }) // l'ordre des réponses varie
+	slices.SortFunc(l, func(a, b string) int { return cmp.Or(len(a)-len(b), strings.Compare(a, b)) }) // the order of the replies varies
 	for _, n := range l[:min(len(l), 4)] {
 		back, _ := d.LookupNetIP(ctx, "ip", n)
 		if slices.ContainsFunc(back, func(b netip.Addr) bool { return b.Unmap() == ip.Unmap() }) {
@@ -187,7 +187,7 @@ func lookup(ctx context.Context, d dns, addr string) (Name, error) {
 	return Name{strings.TrimSuffix(l[0], "."), false}, nil
 }
 
-// names renvoie les noms connus parmi addrs.
+// names returns the known names among addrs.
 func (s *Store) names(ctx context.Context, addrs []string) (map[string]*Name, error) {
 	if len(addrs) == 0 {
 		return nil, nil
@@ -210,7 +210,7 @@ func (s *Store) names(ctx context.Context, addrs []string) (map[string]*Name, er
 	return out, rows.Err()
 }
 
-// nameConns complète les connexions vers des adresses extérieures.
+// nameConns fills in the connections to external addresses.
 func (s *Store) nameConns(ctx context.Context, l []Conn) error {
 	var addrs []string
 	for i := range l {

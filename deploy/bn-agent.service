@@ -1,5 +1,5 @@
 [Unit]
-Description=Boîte noire : collecte de l'activité (agent)
+Description=Boîte noire: activity collection (agent)
 Documentation=https://github.com/ldelabarre/BoiteNoire
 After=network.target
 
@@ -10,7 +10,7 @@ StateDirectory=boitenoire-agent
 StateDirectoryMode=0700
 Restart=always
 RestartSec=5
-# La collecte passe après les vraies charges de la machine.
+# Collection yields to the machine's real workloads.
 CPUWeight=20
 CPUQuota=50%
 MemoryMax=512M

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	shellRule = `title: Shell lancé par un serveur web
+	shellRule = `title: Shell launched by a web server
 id: AAAA
 logsource: {product: linux, category: process_creation}
 detection:
@@ -30,8 +30,8 @@ detection:
     s: {DestinationPort: 4444, Initiated: 'true', Image|endswith: /nc}
     condition: s
 `
-	logRule     = "title: Journal\nid: eeee\nlogsource: {product: linux, service: sshd}\ndetection: {s: [Failed], condition: s}\n"
-	fileRule    = "title: Fichier\nid: ffff\nlogsource: {product: linux, category: file_event}\ndetection: {s: {TargetFilename|startswith: /etc/cron.d/, Image|endswith: /bash}, condition: s}\n"
+	logRule     = "title: Log\nid: eeee\nlogsource: {product: linux, service: sshd}\ndetection: {s: [Failed], condition: s}\n"
+	fileRule    = "title: File\nid: ffff\nlogsource: {product: linux, category: file_event}\ndetection: {s: {TargetFilename|startswith: /etc/cron.d/, Image|endswith: /bash}, condition: s}\n"
 	windowsRule = "title: Windows\nlogsource: {product: windows}\ndetection: {s: {Image: x}, condition: s}\n"
 )
 
@@ -73,7 +73,7 @@ func TestSigmaImportTwice(t *testing.T) {
 		t.Errorf("%+v", l)
 	}
 	if err := s.DeleteSigma(ids[:2]); err != nil || len(ruleIDs(t, s)) != 1 {
-		t.Errorf("suppression : %v", err)
+		t.Errorf("deletion: %v", err)
 	}
 }
 
@@ -86,10 +86,10 @@ func TestSigmaRun(t *testing.T) {
 	b.Procs = []proto.Proc{
 		{ID: 1, PID: 1, Exe: "/usr/sbin/nginx", Cmd: "nginx", Start: t0 - 9e6, Exec: true},
 		{ID: 2, PID: 2, Parent: 1, Exe: "/bin/bash", Cmd: bad, Start: t0, End: t0 + 10, Exec: true},
-		{ID: 3, PID: 3, Parent: 1, Exe: "/bin/bash", Cmd: bad, Start: t0, End: t0 + 10},                    // simple fork
-		{ID: 4, PID: 4, Parent: 9, Exe: "/bin/bash", Cmd: bad, Start: t0, End: t0 + 10, Exec: true},        // autre parent, inconnu
-		{ID: 5, PID: 5, Parent: 1, Exe: "/bin/bash", Cmd: bad, Start: t0 + 3e6, End: t0 + 4e6, Exec: true}, // hors période
-		{ID: 6, PID: 6, Parent: 2, Exe: "/usr/bin/nc", Cmd: "nc x 4444", Start: t0 - 5000, Exec: true},     // toujours là
+		{ID: 3, PID: 3, Parent: 1, Exe: "/bin/bash", Cmd: bad, Start: t0, End: t0 + 10},                    // plain fork
+		{ID: 4, PID: 4, Parent: 9, Exe: "/bin/bash", Cmd: bad, Start: t0, End: t0 + 10, Exec: true},        // another parent, unknown
+		{ID: 5, PID: 5, Parent: 1, Exe: "/bin/bash", Cmd: bad, Start: t0 + 3e6, End: t0 + 4e6, Exec: true}, // outside the time range
+		{ID: 6, PID: 6, Parent: 2, Exe: "/usr/bin/nc", Cmd: "nc x 4444", Start: t0 - 5000, Exec: true},     // still there
 	}
 	b.Conns = []proto.Conn{
 		{ID: 1, Proto: "tcp", RAddr: "203.0.113.9", RPort: 4444, Proc: 6, Start: t0 - 4000},
@@ -100,7 +100,7 @@ func TestSigmaRun(t *testing.T) {
 		{ID: 1, Proc: 2, Op: "create", Path: "/etc/cron.d/x", Start: t0, End: t0, Count: 1},
 		{ID: 2, Proc: 2, Op: "delete", Path: "/etc/cron.d/x", Start: t0, End: t0, Count: 1},
 		{ID: 3, Proc: 6, Op: "create", Path: "/etc/cron.d/x", Start: t0, End: t0, Count: 1},
-		{ID: 4, Proc: 2, Op: "create", Path: "/etc/cron.d/x", Start: t0 - 5000, End: t0 - 4000, Count: 1}, // hors période
+		{ID: 4, Proc: 2, Op: "create", Path: "/etc/cron.d/x", Start: t0 - 5000, End: t0 - 4000, Count: 1}, // outside the time range
 	}
 	ingest(t, s, 1, b)
 	other := batch("2", "n")
@@ -123,7 +123,7 @@ func TestSigmaRun(t *testing.T) {
 
 func TestSigmaHTTP(t *testing.T) {
 	s, _ := newStore(t, "a")
-	if err := s.SetPassword("un mot de passe"); err != nil {
+	if err := s.SetPassword("some password"); err != nil {
 		t.Fatal(err)
 	}
 	h := (&Server{Store: s}).Handler()
@@ -138,20 +138,20 @@ func TestSigmaHTTP(t *testing.T) {
 	}
 	for _, p := range [][2]string{{"GET", "rules"}, {"GET", "source"}, {"POST", "import"}, {"POST", "delete"}, {"POST", "run"}} {
 		if w := do(p[0], "/api/sigma/"+p[1], "", nil); w.Code != 401 {
-			t.Errorf("%s sans session : %d", p[1], w.Code)
+			t.Errorf("%s without a session: %d", p[1], w.Code)
 		}
 	}
-	cookie = do("POST", "/api/login", "", []byte(`{"password":"un mot de passe"}`)).Result().Cookies()[0].Value
+	cookie = do("POST", "/api/login", "", []byte(`{"password":"some password"}`)).Result().Cookies()[0].Value
 
 	var z, form bytes.Buffer
 	zw := zip.NewWriter(&z)
-	for n, src := range map[string]string{"rules/a.yml": shellRule, "rules/b.yaml": windowsRule, "LISEZMOI.txt": "rien", "rules/c.yml": "a: ["} {
+	for n, src := range map[string]string{"rules/a.yml": shellRule, "rules/b.yaml": windowsRule, "README.txt": "nothing", "rules/c.yml": "a: ["} {
 		w, _ := zw.Create(n)
 		w.Write([]byte(src))
 	}
 	zw.Close()
 	mw := multipart.NewWriter(&form)
-	for n, src := range map[string][]byte{"regles.zip": z.Bytes(), "p.yml": []byte("\ufeff" + portRule)} {
+	for n, src := range map[string][]byte{"rules.zip": z.Bytes(), "p.yml": []byte("\ufeff" + portRule)} {
 		w, _ := mw.CreateFormFile("file", n)
 		w.Write(src)
 	}
@@ -160,18 +160,18 @@ func TestSigmaHTTP(t *testing.T) {
 	var rep ImportReport
 	json.Unmarshal(w.Body.Bytes(), &rep)
 	if w.Code != 200 || rep.Added != 2 || rep.Other != 1 || rep.Failed != 1 || rep.Errors[0].File != "rules/c.yml" {
-		t.Errorf("import : %d %s", w.Code, w.Body)
+		t.Errorf("import: %d %s", w.Code, w.Body)
 	}
 	if w := do("POST", "/api/sigma/import", mw.FormDataContentType(), []byte("--"+mw.Boundary()+"--\r\n")); w.Code != 400 {
-		t.Errorf("import vide : %d", w.Code)
+		t.Errorf("empty import: %d", w.Code)
 	}
 	if w := do("POST", "/api/sigma/run", "", []byte(`{"host":1,"from":1,"to":2,"ids":[1,2]}`)); w.Code != 200 {
-		t.Errorf("exécution : %d %s", w.Code, w.Body)
+		t.Errorf("run: %d %s", w.Code, w.Body)
 	}
 	if w := do("POST", "/api/sigma/run", "", []byte(`{"host":1,"from":2,"to":1,"ids":[1]}`)); w.Code != 400 {
-		t.Errorf("période à l'envers : %d", w.Code)
+		t.Errorf("reversed time range: %d", w.Code)
 	}
 	if w := do("GET", "/api/sigma/source?id=99", "", nil); w.Code != 404 {
-		t.Errorf("règle inconnue : %d", w.Code)
+		t.Errorf("unknown rule: %d", w.Code)
 	}
 }

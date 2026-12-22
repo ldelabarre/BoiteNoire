@@ -1,5 +1,5 @@
-// Package agent suit les processus et les connexions d'une machine et les
-// envoie par lots au serveur.
+// Package agent tracks the processes and connections of a machine and sends
+// them to the server in batches.
 package agent
 
 import (
@@ -32,7 +32,7 @@ import (
 type Config struct {
 	Server      string
 	Token       string
-	Fingerprint string // SHA-256 du certificat du serveur ; vide : autorités du système
+	Fingerprint string // SHA-256 of the server certificate; empty: system certificate authorities
 	SpoolDir    string
 	SpoolMax    int64
 	Flush       time.Duration
@@ -45,14 +45,14 @@ const (
 	udpIdle   = 60 * time.Second
 	sampleGap = 10 * time.Second
 	scanGap   = 60 * time.Second
-	wakeGap   = 500 * time.Millisecond // accès aux fichiers
+	wakeGap   = 500 * time.Millisecond // file accesses
 )
 
 type conn struct {
 	proto.Conn
 	sk             uint64
-	sentTx, sentRx int64 // déjà comptés dans un Flow
-	external       bool  // hors bouclage : compte dans la carte
+	sentTx, sentRx int64 // already counted in a Flow
+	external       bool  // not loopback: counts on the map
 	failedCounted  bool
 }
 
@@ -67,20 +67,20 @@ type Agent struct {
 	cfg    Config
 	p      *probe.Probe
 	send   *sender
-	boot   int64 // ms Unix du démarrage de la machine
+	boot   int64 // machine boot time, Unix ms
 	bootID string
 	host   proto.Host
-	epoch  int64 // démarrage de l'agent
+	epoch  int64 // agent start time
 
 	procs   map[int64]*proto.Proc
 	byPID   map[uint32]int64
-	conns   map[uint64]*conn // connexions TCP ouvertes, par socket noyau
+	conns   map[uint64]*conn // open TCP connections, by kernel socket
 	udp     map[udpKey]*conn
-	listens map[uint16]bool // ports TCP et UDP en écoute
+	listens map[uint16]bool // listening TCP and UDP ports
 
 	dirtyP   map[int64]*proto.Proc
 	dirtyC   map[int64]*conn
-	flows    map[proto.Flow]*proto.Flow // clé : les champs d'identité seuls
+	flows    map[proto.Flow]*proto.Flow // key: the identity fields only
 	listen   []proto.Listener
 	metrics  []proto.Metric
 	files    *files
@@ -109,8 +109,8 @@ func Run(ctx context.Context, cfg Config) error {
 	a.setBoot()
 	a.busy, a.total = cpuTimes()
 
-	// Les sondes tournent déjà : ce qui naît pendant l'inventaire attend dans
-	// le tampon et sera fusionné par identifiant.
+	// The probes are already running: whatever starts during the inventory waits
+	// in the buffer and will be merged by identifier.
 	a.scanProcs()
 	a.scanNet()
 	a.seedConns()
@@ -125,7 +125,7 @@ func Run(ctx context.Context, cfg Config) error {
 				return
 			}
 			if err != nil {
-				log.Printf("lecture d'un événement : %v", err)
+				log.Printf("reading an event: %v", err)
 				continue
 			}
 			select {
@@ -147,7 +147,7 @@ func Run(ctx context.Context, cfg Config) error {
 				continue
 			}
 			if err != nil {
-				log.Printf("lecture d'un accès à un fichier : %v", err)
+				log.Printf("reading a file access: %v", err)
 				continue
 			}
 			select {
@@ -159,7 +159,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 	done := make(chan struct{})
 	go func() { s.run(ctx); close(done) }()
-	log.Printf("collecte en cours sur %s (%s), envoi vers %s", a.host.Name, a.host.Kernel, cfg.Server)
+	log.Printf("collecting on %s (%s), sending to %s", a.host.Name, a.host.Kernel, cfg.Server)
 
 	flush, sample, wake := time.NewTicker(cfg.Flush), time.NewTicker(sampleGap), time.NewTicker(wakeGap)
 	defer flush.Stop()
@@ -204,12 +204,12 @@ func bootNow() uint64 {
 	return uint64(ts.Nano())
 }
 
-// setBoot relie l'horloge des sondes à l'heure murale, que NTP peut corriger.
+// setBoot ties the probes' clock to wall-clock time, which NTP can adjust.
 func (a *Agent) setBoot() { a.boot = time.Now().UnixMilli() - int64(bootNow()/1e6) }
 
 func (a *Agent) ms(ns uint64) int64 { return a.boot + int64(ns/1e6) }
 
-// id condense une identité en 53 bits, exacts dans un nombre JavaScript.
+// id condenses an identity into 53 bits, exact in a JavaScript number.
 func (a *Agent) id(parts ...any) int64 {
 	h := fnv.New64a()
 	fmt.Fprint(h, a.bootID, parts)
@@ -217,7 +217,7 @@ func (a *Agent) id(parts ...any) int64 {
 	return max(v, 1)
 }
 
-// procID : /proc arrondit le démarrage au centième de seconde, on fait de même.
+// procID: /proc rounds the start time to a hundredth of a second, so do we.
 func (a *Agent) procID(pid uint32, start uint64) int64 { return a.id("p", pid, start/tick) }
 
 func (a *Agent) user(uid uint32) string {
@@ -239,7 +239,7 @@ var containerID = regexp.MustCompile(`([0-9a-f]{64})`)
 
 func unit(cg string) string {
 	if m := containerID.FindString(cg); m != "" {
-		return "conteneur " + m[:12]
+		return "container " + m[:12]
 	}
 	if cg == "/" || cg == "." {
 		return ""
@@ -247,7 +247,7 @@ func unit(cg string) string {
 	return cg
 }
 
-// ---- processus ----
+// ---- processes ----
 
 func (a *Agent) scanProcs() {
 	for _, pid := range pids() {
@@ -276,7 +276,7 @@ func (a *Agent) addFromProc(pid uint32) *proto.Proc {
 	return p
 }
 
-// reapProcs ferme les processus dont la fin nous a échappé.
+// reapProcs closes the processes whose end we missed.
 func (a *Agent) reapProcs() {
 	now := time.Now().UnixMilli()
 	for id, p := range a.procs {
@@ -309,7 +309,7 @@ func (a *Agent) proc(e *probe.Proc) {
 	p := a.procs[id]
 	if p == nil {
 		p = &proto.Proc{ID: id, PID: e.PID, PPID: e.PPID, Parent: a.procID(e.PPID, e.PStart), Start: a.ms(e.Start)}
-		if par := a.procs[p.Parent]; par != nil { // un fork exécute le même programme que son parent
+		if par := a.procs[p.Parent]; par != nil { // a fork runs the same program as its parent
 			p.Exe, p.Cmd = par.Exe, par.Cmd
 		}
 		if e.Kind != probe.Exit {
@@ -334,7 +334,7 @@ func (a *Agent) proc(e *probe.Proc) {
 	a.dirtyP[id] = p
 }
 
-// ---- réseau ----
+// ---- network ----
 
 func (a *Agent) newConn(e *probe.Conn) *conn {
 	c := &conn{sk: e.SK, sentTx: -1, external: !e.Raddr.Addr().IsLoopback() && e.Raddr.Addr() != e.Laddr.Addr()}
@@ -356,7 +356,7 @@ func (a *Agent) tcp(e *probe.Conn) {
 	switch e.Kind {
 	case probe.TCPOpen:
 		if c != nil && e.Start != 0 && c.ID != a.id("t", e.SK, e.Start) {
-			a.closeConn(c, e.TS) // fermeture perdue, socket réutilisé
+			a.closeConn(c, e.TS) // close event lost, socket reused
 			c = nil
 		}
 		if c == nil {
@@ -372,7 +372,7 @@ func (a *Agent) tcp(e *probe.Conn) {
 	case probe.TCPClose:
 		if c == nil {
 			if e.Start == 0 {
-				return // ouverte avant l'agent et jamais inventoriée
+				return // opened before the agent and never inventoried
 			}
 			c = a.newConn(e)
 		}
@@ -394,13 +394,13 @@ func (a *Agent) tcp(e *probe.Conn) {
 func failure(errno int32) string {
 	switch syscall.Errno(errno) {
 	case 0:
-		return "abandonnée"
+		return "aborted"
 	case unix.ECONNREFUSED:
-		return "refusée"
+		return "refused"
 	case unix.ETIMEDOUT:
-		return "délai dépassé"
+		return "timed out"
 	case unix.EHOSTUNREACH, unix.ENETUNREACH:
-		return "injoignable"
+		return "unreachable"
 	}
 	return unix.ErrnoName(syscall.Errno(errno))
 }
@@ -411,8 +411,8 @@ func (a *Agent) closeConn(c *conn, ts uint64) {
 	a.dirtyC[c.ID] = c
 }
 
-// account ajoute à la minute en cours ce qu'une connexion a échangé depuis le
-// dernier passage. Il est appelé à l'envoi, une fois le processus connu.
+// account adds to the current minute what a connection has exchanged since the
+// last pass. It is called on flush, once the process is known.
 func (a *Agent) account(c *conn) {
 	if !c.external {
 		return
@@ -426,22 +426,22 @@ func (a *Agent) account(c *conn) {
 		k.Port = c.LPort
 	}
 	d := proto.Flow{Tx: c.Tx - c.sentTx, Rx: c.Rx - c.sentRx}
-	if c.sentTx < 0 { // première fois
+	if c.sentTx < 0 { // first time
 		d.Tx, d.Rx = c.Tx, c.Rx
 		if !c.Existing {
 			d.Conns = 1
-			// Une connexion compte dans la minute où elle s'ouvre.
+			// A connection counts in the minute it was opened.
 			k.Minute = c.Start - c.Start%60000
 		}
 		if c.Existing {
-			d.Tx, d.Rx = 0, 0 // échangés avant l'arrivée de l'agent
+			d.Tx, d.Rx = 0, 0 // exchanged before the agent started
 		}
 	}
 	if c.Failed && !c.failedCounted {
 		d.Fails, c.failedCounted = 1, true
 	}
 	c.sentTx, c.sentRx = c.Tx, c.Rx
-	// Une connexion ouverte et muette reste un lien entre deux machines.
+	// An open but idle connection is still a link between two machines.
 	f := a.flows[k]
 	if f == nil {
 		v := k
@@ -459,7 +459,7 @@ func (a *Agent) seedConns() {
 	eachNetNS(func(string) {
 		list, err := a.p.Existing()
 		if err != nil {
-			log.Printf("connexions préexistantes : %v", err)
+			log.Printf("pre-existing connections: %v", err)
 		}
 		for _, e := range list {
 			e.Inbound = a.listens[e.Laddr.Port()] && !a.listens[e.Raddr.Port()]
@@ -475,7 +475,7 @@ func (a *Agent) seedConns() {
 	})
 }
 
-// eachNetNS exécute f dans chaque espace réseau de la machine (conteneurs).
+// eachNetNS runs f in each network namespace of the machine (containers).
 func eachNetNS(f func(pid string)) {
 	runtime.LockOSThread()
 	self, err := os.Open("/proc/thread-self/ns/net")
@@ -503,11 +503,11 @@ func eachNetNS(f func(pid string)) {
 		h.Close()
 	}
 	if unix.Setns(int(self.Fd()), unix.CLONE_NEWNET) == nil {
-		runtime.UnlockOSThread() // sinon le thread reste réservé et meurt avec nous
+		runtime.UnlockOSThread() // otherwise the thread stays locked and dies with us
 	}
 }
 
-// scanNet relève les adresses et les ports en écoute de tous les espaces réseau.
+// scanNet collects the addresses and listening ports of all network namespaces.
 func (a *Agent) scanNet() {
 	a.lastScan = time.Now()
 	owners := socketOwners()
@@ -566,7 +566,7 @@ func pidStrings() (out []string) {
 	return out
 }
 
-// ---- relevés périodiques ----
+// ---- periodic samples ----
 
 func (a *Agent) sample() {
 	now := time.Now().UnixMilli()
@@ -583,7 +583,7 @@ func (a *Agent) sample() {
 
 	before := bootNow()
 	if list, err := a.p.Bytes(); err != nil {
-		log.Printf("compteurs des connexions : %v", err)
+		log.Printf("connection counters: %v", err)
 	} else {
 		open := make(map[uint64]bool, len(list))
 		for _, b := range list {
@@ -596,16 +596,16 @@ func (a *Agent) sample() {
 		for sk, c := range a.conns {
 			switch {
 			case !open[sk] && now-c.Start > 30000:
-				a.closeConn(c, before) // fermeture perdue
+				a.closeConn(c, before) // close event lost
 			case c.sentTx >= 0:
-				a.account(c) // le lien existe aussi pendant cette minute
+				a.account(c) // the link also exists during this minute
 			}
 		}
 	}
 
 	list, err := a.p.UDP(before, uint64(udpIdle))
 	if err != nil {
-		log.Printf("échanges UDP : %v", err)
+		log.Printf("UDP traffic: %v", err)
 	}
 	seen := make(map[udpKey]bool, len(list))
 	for _, u := range list {
@@ -629,7 +629,7 @@ func (a *Agent) sample() {
 			delete(a.udp, k)
 		}
 	}
-	for k, c := range a.udp { // évincés de la table du noyau
+	for k, c := range a.udp { // evicted from the kernel table
 		if !seen[k] {
 			c.End = now
 			a.dirtyC[c.ID] = c
@@ -638,7 +638,7 @@ func (a *Agent) sample() {
 	}
 }
 
-// udpInbound devine qui sert qui : UDP n'a pas de connexion.
+// udpInbound guesses which side is the server: UDP has no connections.
 func (a *Agent) udpInbound(u *probe.UDP) bool {
 	l, r := a.listens[u.Laddr.Port()], u.Raddr.Port()
 	if u.FirstRx {
@@ -656,7 +656,7 @@ func (a *Agent) handle(e any) {
 	}
 }
 
-// ---- envoi ----
+// ---- sending ----
 
 const maxRecords = 5000
 
@@ -665,7 +665,7 @@ func (a *Agent) flush() {
 	b := &proto.Batch{Epoch: a.epoch, Host: a.host, Listeners: a.listen, Metrics: a.metrics}
 	if n := a.p.Lost(); n > a.lost {
 		b.Lost, a.lost = n-a.lost, n
-		log.Printf("%d événements perdus : le tampon du noyau était plein", b.Lost)
+		log.Printf("%d events lost: the kernel buffer was full", b.Lost)
 	}
 	a.listen, a.metrics = nil, nil
 	out := func() {
@@ -703,5 +703,5 @@ func (a *Agent) flush() {
 		}
 	}
 	a.files.turn(now)
-	out() // même vide : le serveur voit que la machine est là
+	out() // even if empty: the server sees that the machine is alive
 }

@@ -11,14 +11,14 @@ import (
 	"strings"
 )
 
-// procStat est ce que /proc/PID/stat dit d'un processus.
+// procStat is what /proc/PID/stat says about a process.
 type procStat struct {
 	pid, ppid uint32
 	comm      string
-	start     uint64 // ns depuis le démarrage, au centième de seconde
+	start     uint64 // ns since boot, to a hundredth of a second
 }
 
-const tick = 1e7 // USER_HZ vaut 100 sur toutes les architectures visées
+const tick = 1e7 // USER_HZ is 100 on all target architectures
 
 func readStat(pid uint32) (procStat, bool) {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(int(pid)) + "/stat")
@@ -98,7 +98,7 @@ func netnsOf(pid string) uint32 {
 	return uint32(v)
 }
 
-// socketOwners associe l'inode de chaque socket ouvert à un processus.
+// socketOwners maps the inode of each open socket to a process.
 func socketOwners() map[uint64]uint32 {
 	out := map[uint64]uint32{}
 	for _, pid := range pids() {
@@ -115,8 +115,8 @@ func socketOwners() map[uint64]uint32 {
 				continue
 			}
 			ino, _ := strconv.ParseUint(l[8:len(l)-1], 10, 64)
-			// Un socket hérité appartient aussi aux enfants : on retient le
-			// plus ancien des processus, en général le service lui-même.
+			// An inherited socket also belongs to the children: keep the
+			// oldest of the processes, usually the service itself.
 			if old, ok := out[ino]; !ok || pid < old {
 				out[ino] = pid
 			}
@@ -131,7 +131,7 @@ type listenSock struct {
 	inode uint64
 }
 
-// listenSockets lit les ports en écoute dans l'espace réseau de pid.
+// listenSockets reads the listening ports in the network namespace of pid.
 func listenSockets(pid string) (out []listenSock) {
 	for _, p := range []string{"tcp", "tcp6", "udp", "udp6"} {
 		f, err := os.Open("/proc/" + pid + "/net/" + p)
@@ -145,7 +145,7 @@ func listenSockets(pid string) (out []listenSock) {
 			if len(w) < 10 {
 				continue
 			}
-			// 0A : LISTEN. En UDP, 07 et pas d'adresse distante.
+			// 0A: LISTEN. For UDP, 07 and no remote address.
 			if p[0] == 't' && w[3] != "0A" || p[0] == 'u' && (w[3] != "07" || strings.Trim(w[2], "0:") != "") {
 				continue
 			}
@@ -161,7 +161,7 @@ func listenSockets(pid string) (out []listenSock) {
 	return out
 }
 
-// hexAddr lit l'écriture de /proc/net/tcp : mots de 32 bits petit-boutistes.
+// hexAddr parses the /proc/net/tcp notation: little-endian 32-bit words.
 func hexAddr(s string) (netip.AddrPort, bool) {
 	h, p, ok := strings.Cut(s, ":")
 	b, err := hex.DecodeString(h)
@@ -176,7 +176,7 @@ func hexAddr(s string) (netip.AddrPort, bool) {
 	return netip.AddrPortFrom(a.Unmap(), uint16(port)), true
 }
 
-// localAddrs lit les adresses d'un espace réseau sans y entrer.
+// localAddrs reads the addresses of a network namespace without entering it.
 func localAddrs(pid string) (out []netip.Addr) {
 	b, _ := os.ReadFile("/proc/" + pid + "/net/fib_trie")
 	var last string
@@ -233,12 +233,12 @@ func meminfo() (total, avail int64) {
 	return total, avail
 }
 
-// cpuTimes renvoie les temps occupé et total depuis le démarrage.
+// cpuTimes returns the busy and total times since boot.
 func cpuTimes() (busy, total uint64) {
 	b, _ := os.ReadFile("/proc/stat")
 	l, _, _ := strings.Cut(string(b), "\n")
 	for i, s := range strings.Fields(l) {
-		if i == 0 || i > 8 { // guest est déjà compté dans user
+		if i == 0 || i > 8 { // guest is already counted in user
 			continue
 		}
 		v, _ := strconv.ParseUint(s, 10, 64)
