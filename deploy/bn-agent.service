@@ -1,0 +1,24 @@
+[Unit]
+Description=Boîte noire : collecte de l'activité (agent)
+Documentation=https://github.com/ldelabarre/BoiteNoire
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/boitenoire/agent.conf
+ExecStart=/usr/local/bin/bn-agent
+StateDirectory=boitenoire-agent
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5
+# La collecte passe après les vraies charges de la machine.
+CPUWeight=20
+CPUQuota=50%
+MemoryMax=512M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_PTRACE CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

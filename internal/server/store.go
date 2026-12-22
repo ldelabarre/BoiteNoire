@@ -1,0 +1,358 @@
+// Package server reçoit les lots des agents, les range dans SQLite et sert
+// l'interface web.
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"boitenoire/internal/proto"
+
+	"golang.org/x/crypto/bcrypt"
+	_ "modernc.org/sqlite"
+)
+
+// open marque ce qui n'est pas terminé. Une vraie valeur, plutôt que NULL,
+// laisse les index répondre à « encore là après telle date ».
+const open = int64(1) << 60
+
+const schema = `
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS hosts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL UNIQUE, token TEXT NOT NULL UNIQUE,
+  machine TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', os TEXT NOT NULL DEFAULT '', kernel TEXT NOT NULL DEFAULT '',
+  cpus INTEGER NOT NULL DEFAULT 0, mem_kb INTEGER NOT NULL DEFAULT 0, boot INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL DEFAULT '',
+  created INTEGER NOT NULL, first_seen INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0,
+  epoch INTEGER NOT NULL DEFAULT 0, lost INTEGER NOT NULL DEFAULT 0, skew INTEGER NOT NULL DEFAULT 0, missing TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS addrs(host INTEGER, addr TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(host, addr)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS batches(host INTEGER, id TEXT, at INTEGER NOT NULL, PRIMARY KEY(host, id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS procs(
+  host INTEGER, id INTEGER, parent INTEGER NOT NULL, pid INTEGER NOT NULL, ppid INTEGER NOT NULL, user TEXT NOT NULL, login TEXT NOT NULL,
+  comm TEXT NOT NULL, exe TEXT NOT NULL, cmd TEXT NOT NULL, unit TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER NOT NULL,
+  exec INTEGER NOT NULL, code INTEGER NOT NULL, signal INTEGER NOT NULL, oom INTEGER NOT NULL, guess INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(host, id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS procs_start ON procs(host, start);
+CREATE INDEX IF NOT EXISTS procs_end ON procs(host, stop);
+CREATE INDEX IF NOT EXISTS procs_parent ON procs(host, parent);
+CREATE TABLE IF NOT EXISTS conns(
+  host INTEGER, id INTEGER, proto TEXT NOT NULL, dir INTEGER NOT NULL, laddr TEXT NOT NULL, lport INTEGER NOT NULL, raddr TEXT NOT NULL, rport INTEGER NOT NULL,
+  pid INTEGER NOT NULL, proc INTEGER NOT NULL, comm TEXT NOT NULL, start INTEGER NOT NULL, stop INTEGER NOT NULL,
+  failed INTEGER NOT NULL, err TEXT NOT NULL, tx INTEGER NOT NULL, rx INTEGER NOT NULL, existing INTEGER NOT NULL, guess INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(host, id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS conns_start ON conns(host, start);
+CREATE INDEX IF NOT EXISTS conns_end ON conns(host, stop);
+CREATE INDEX IF NOT EXISTS conns_proc ON conns(host, proc);
+CREATE TABLE IF NOT EXISTS flows(
+  minute INTEGER, host INTEGER, dir INTEGER, proto TEXT, raddr TEXT, port INTEGER, comm TEXT,
+  conns INTEGER NOT NULL, fails INTEGER NOT NULL, tx INTEGER NOT NULL, rx INTEGER NOT NULL,
+  PRIMARY KEY(minute, host, dir, proto, raddr, port, comm)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS listeners(
+  host INTEGER, proto TEXT, addr TEXT, port INTEGER, comm TEXT, pid INTEGER NOT NULL, proc INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+  PRIMARY KEY(host, proto, addr, port, comm)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS metrics(host INTEGER, ts INTEGER, cpu REAL NOT NULL, mem REAL NOT NULL, load REAL NOT NULL, PRIMARY KEY(host, ts)) WITHOUT ROWID;
+`
+
+type Store struct {
+	w, r *sql.DB
+	mu   sync.Mutex // un seul écrivain
+}
+
+func OpenStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f := filepath.Join(dir, "boitenoire.db")
+	dsn := "file:" + (&url.URL{Path: f}).EscapedPath() + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	w, err := sql.Open("sqlite", dsn+"&_pragma=auto_vacuum(INCREMENTAL)")
+	if err != nil {
+		return nil, err
+	}
+	w.SetMaxOpenConns(1)
+	if _, err := w.Exec(schema); err != nil {
+		w.Close()
+		return nil, fmt.Errorf("%s : %w", f, err)
+	}
+	os.Chmod(f, 0o600)
+	r, err := sql.Open("sqlite", dsn+"&_pragma=query_only(1)")
+	if err != nil {
+		w.Close()
+		return nil, err
+	}
+	r.SetMaxOpenConns(8)
+	return &Store{w: w, r: r}, nil
+}
+
+func (s *Store) Close() { s.r.Close(); s.w.Close() }
+
+func hash(t string) string { h := sha256.Sum256([]byte(t)); return hex.EncodeToString(h[:]) }
+
+// ---- machines et mot de passe ----
+
+// AddHost inscrit une machine et renvoie son jeton, montré une seule fois.
+func (s *Store) AddHost(label string) (string, error) {
+	if label = strings.TrimSpace(label); label == "" {
+		return "", errors.New("nom de machine vide")
+	}
+	tok := "bn_" + rand.Text()
+	_, err := s.w.Exec(`INSERT INTO hosts(label, token, created) VALUES(?,?,?)`, label, hash(tok), time.Now().UnixMilli())
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return "", fmt.Errorf("la machine %q existe déjà ; « agent token %s » lui donne un nouveau jeton", label, label)
+	}
+	return tok, err
+}
+
+// NewToken remplace le jeton d'une machine ; l'ancien cesse de valoir.
+func (s *Store) NewToken(label string) (string, error) {
+	tok := "bn_" + rand.Text()
+	r, err := s.w.Exec(`UPDATE hosts SET token=?, machine='' WHERE label=?`, hash(tok), label)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return "", fmt.Errorf("machine %q inconnue", label)
+	}
+	return tok, nil
+}
+
+// RemoveHost efface une machine et tout ce qu'elle a envoyé.
+func (s *Store) RemoveHost(label string) error {
+	tx, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRow(`SELECT id FROM hosts WHERE label=?`, label).Scan(&id); err != nil {
+		return fmt.Errorf("machine %q inconnue", label)
+	}
+	for _, t := range []string{"addrs", "batches", "procs", "conns", "flows", "listeners", "metrics"} {
+		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE host=?`, id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM hosts WHERE id=?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) SetPassword(p string) error {
+	if len(p) < 10 || len(p) > 72 {
+		return errors.New("le mot de passe doit faire de 10 à 72 caractères")
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(p), 12)
+	if err != nil {
+		return err
+	}
+	_, err = s.w.Exec(`INSERT INTO meta VALUES('password',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(h))
+	return err
+}
+
+func (s *Store) passwordHash() string {
+	var h string
+	s.r.QueryRow(`SELECT v FROM meta WHERE k='password'`).Scan(&h)
+	return h
+}
+
+func (s *Store) HasPassword() bool { return s.passwordHash() != "" }
+
+// ---- réception ----
+
+var (
+	errToken   = errors.New("jeton inconnu")
+	errMachine = errors.New("ce jeton est déjà utilisé par une autre machine ; inscrivez celle-ci avec « bn-server agent add »")
+)
+
+func (s *Store) hostByToken(tok string) (id int64, err error) {
+	err = s.r.QueryRow(`SELECT id FROM hosts WHERE token=?`, hash(tok)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = errToken
+	}
+	return id, err
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func endOf(t int64) int64 {
+	if t == 0 {
+		return open
+	}
+	return t
+}
+
+// Ingest applique un lot, une seule fois. Les états sont fusionnés de façon
+// que l'ordre d'arrivée ne compte pas ; skew est l'avance de l'agent en ms.
+func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.w.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var machine string
+	var epoch, seen int64
+	if err := tx.QueryRow(`SELECT machine, epoch, last_seen FROM hosts WHERE id=?`, host).Scan(&machine, &epoch, &seen); err != nil {
+		return errToken
+	}
+	if machine != "" && machine != b.Host.MachineID {
+		return errMachine
+	}
+	if r, err := tx.Exec(`INSERT OR IGNORE INTO batches VALUES(?,?,?)`, host, b.ID, time.Now().UnixMilli()); err != nil {
+		return err
+	} else if n, _ := r.RowsAffected(); n == 0 {
+		return nil // déjà reçu : l'accusé s'était perdu
+	}
+
+	if b.Epoch > epoch {
+		// L'agent a redémarré. Ce qui vit encore sera renvoyé, et rouvert.
+		for _, t := range []string{"procs", "conns"} {
+			if _, err := tx.Exec(`UPDATE `+t+` SET stop=max(start,?), guess=1 WHERE host=? AND stop=?`, seen, host, open); err != nil {
+				return err
+			}
+		}
+		epoch = b.Epoch
+	}
+	h := &b.Host
+	if _, err := tx.Exec(`UPDATE hosts SET machine=?, name=?, os=?, kernel=?, cpus=?, mem_kb=?, boot=?, agent=?, epoch=?, lost=lost+?, skew=?, missing=?,
+		first_seen=CASE first_seen WHEN 0 THEN ? ELSE min(first_seen,?) END, last_seen=max(last_seen,?) WHERE id=?`,
+		h.MachineID, h.Name, h.OS, h.Kernel, h.CPUs, h.MemKB, h.Boot, h.Agent, epoch, int64(b.Lost), skew, strings.Join(h.Missing, "\n"), b.SentAt, b.SentAt, b.SentAt, host); err != nil {
+		return err
+	}
+
+	run := func(q string, n int, args func(i int) []any) error {
+		if n == 0 {
+			return nil
+		}
+		st, err := tx.Prepare(q)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		for i := range n {
+			if _, err := st.Exec(args(i)...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// Une vraie fin l'emporte sur « ouvert » et sur une fin supposée ; un état
+	// ouvert ne rouvre qu'une fin supposée.
+	merge := fmt.Sprintf(`stop=CASE
+		WHEN guess=1 THEN excluded.stop
+		WHEN excluded.stop=%[1]d THEN stop
+		WHEN stop=%[1]d THEN excluded.stop
+		ELSE min(stop, excluded.stop) END, guess=0`, open)
+	if err := errors.Join(
+		run(`INSERT INTO addrs VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET first=min(first,excluded.first), last=max(last,excluded.last)`,
+			len(h.Addrs), func(i int) []any { return []any{host, h.Addrs[i], b.SentAt, b.SentAt} }),
+		run(`INSERT INTO procs(host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT DO UPDATE SET user=excluded.user, comm=excluded.comm,
+			login=coalesce(nullif(excluded.login,''),login), exe=coalesce(nullif(excluded.exe,''),exe), cmd=coalesce(nullif(excluded.cmd,''),cmd), unit=coalesce(nullif(excluded.unit,''),unit),
+			parent=CASE excluded.parent WHEN 0 THEN parent ELSE excluded.parent END,
+			exec=max(exec,excluded.exec), code=max(code,excluded.code), signal=max(signal,excluded.signal), oom=max(oom,excluded.oom), `+merge,
+			len(b.Procs), func(i int) []any {
+				p := &b.Procs[i]
+				return []any{host, p.ID, p.Parent, p.PID, p.PPID, p.User, p.Login, p.Comm, p.Exe, p.Cmd, p.Unit, p.Start, endOf(p.End), b2i(p.Exec), p.Code, p.Signal, b2i(p.OOM)}
+			}),
+		run(`INSERT INTO conns(host,id,proto,dir,laddr,lport,raddr,rport,pid,proc,comm,start,stop,failed,err,tx,rx,existing) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT DO UPDATE SET pid=max(pid,excluded.pid), proc=max(proc,excluded.proc), comm=CASE excluded.comm WHEN '' THEN comm ELSE excluded.comm END,
+			tx=max(tx,excluded.tx), rx=max(rx,excluded.rx), `+merge,
+			len(b.Conns), func(i int) []any {
+				c := &b.Conns[i]
+				return []any{host, c.ID, c.Proto, b2i(c.In), c.LAddr, c.LPort, c.RAddr, c.RPort, c.PID, c.Proc, c.Comm, c.Start, endOf(c.End), b2i(c.Failed), c.Err, c.Tx, c.Rx, b2i(c.Existing)}
+			}),
+		run(`INSERT INTO flows VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET conns=conns+excluded.conns, fails=fails+excluded.fails, tx=tx+excluded.tx, rx=rx+excluded.rx`,
+			len(b.Flows), func(i int) []any {
+				f := &b.Flows[i]
+				return []any{f.Minute, host, b2i(f.In), f.Proto, f.RAddr, f.Port, f.Comm, f.Conns, f.Fails, f.Tx, f.Rx}
+			}),
+		run(`INSERT INTO listeners VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET pid=excluded.pid, proc=excluded.proc, first=min(first,excluded.first), last=max(last,excluded.last)`,
+			len(b.Listeners), func(i int) []any {
+				l := &b.Listeners[i]
+				return []any{host, l.Proto, l.Addr, l.Port, l.Comm, l.PID, l.Proc, l.Seen, l.Seen}
+			}),
+		run(`INSERT OR REPLACE INTO metrics VALUES(?,?,?,?,?)`,
+			len(b.Metrics), func(i int) []any { m := &b.Metrics[i]; return []any{host, m.TS, m.CPU, m.MemPct, m.Load} }),
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Expire efface ce qui est terminé depuis plus longtemps que keep, par petits
+// morceaux pour ne pas bloquer la réception.
+func (s *Store) Expire(ctx context.Context, keep time.Duration) error {
+	cut := time.Now().Add(-keep).UnixMilli()
+	var ids []int64
+	rows, err := s.r.QueryContext(ctx, `SELECT id FROM hosts`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id int64
+		rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	rows.Close()
+	del := func(q string, args ...any) error {
+		for ctx.Err() == nil {
+			s.mu.Lock()
+			r, err := s.w.ExecContext(ctx, q, args...)
+			s.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			if n, _ := r.RowsAffected(); n < 5000 {
+				return nil
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return ctx.Err()
+	}
+	for _, h := range ids {
+		for _, t := range []string{"procs", "conns"} {
+			if err := del(`DELETE FROM `+t+` WHERE host=?1 AND id IN (SELECT id FROM `+t+` WHERE host=?1 AND stop<?2 LIMIT 5000)`, h, cut); err != nil {
+				return err
+			}
+		}
+		if err := del(`DELETE FROM metrics WHERE host=?1 AND ts IN (SELECT ts FROM metrics WHERE host=?1 AND ts<?2 LIMIT 5000)`, h, cut); err != nil {
+			return err
+		}
+	}
+	for q, c := range map[string]int64{
+		`DELETE FROM flows WHERE minute<?`:   cut - 60000,
+		`DELETE FROM listeners WHERE last<?`: cut,
+		`DELETE FROM addrs WHERE last<?`:     cut,
+		// Un agent garde au plus quelques jours de lots en réserve.
+		`DELETE FROM batches WHERE at<?`: time.Now().Add(-30 * 24 * time.Hour).UnixMilli(),
+	} {
+		s.mu.Lock()
+		_, err := s.w.ExecContext(ctx, q, c)
+		s.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err = s.w.ExecContext(ctx, `PRAGMA incremental_vacuum(2000)`)
+	return err
+}

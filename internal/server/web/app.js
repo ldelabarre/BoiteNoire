@@ -1,0 +1,543 @@
+'use strict';
+// ---- outils ----
+const $ = (s, r = document) => r.querySelector(s);
+const SVG = 'http://www.w3.org/2000/svg';
+function make(el, props, kids) {
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat(3).filter(k => k != null && k !== false));
+  return el;
+}
+// Tout texte passe par des nœuds texte : les lignes de commande affichées
+// viennent de machines qu'on ne contrôle pas forcément.
+const h = (t, p, ...k) => make(document.createElement(t), p, k);
+const s = (t, p, ...k) => make(document.createElementNS(SVG, t), p, k);
+
+const nf = new Intl.NumberFormat('fr-FR');
+const num = n => nf.format(n);
+function bytes(n) {
+  const u = ['o', 'ko', 'Mo', 'Go', 'To'];
+  let i = 0;
+  while (n >= 1000 && i < 4) { n /= 1000; i++; }
+  return (i && n < 10 ? n.toFixed(1).replace('.', ',') : Math.round(n)) + ' ' + u[i];
+}
+function dur(ms) {
+  if (ms < 1000) return ms + ' ms';
+  const x = ms / 1000;
+  if (x < 60) return x.toFixed(x < 10 ? 1 : 0).replace('.', ',') + ' s';
+  if (x < 3600) return Math.floor(x / 60) + ' min ' + Math.floor(x % 60) + ' s';
+  if (x < 86400) return Math.floor(x / 3600) + ' h ' + Math.floor(x % 3600 / 60) + ' min';
+  return Math.floor(x / 86400) + ' j ' + Math.floor(x % 86400 / 3600) + ' h';
+}
+const date = (t, o) => new Date(t).toLocaleString('fr-FR', o);
+const clock = t => date(t, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const stamp = t => date(t, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const when = t => new Date(t).toDateString() === new Date().toDateString() ? clock(t) : stamp(t);
+const local = t => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+const plural = (n, w, p) => num(n) + ' ' + (n > 1 ? p || w + 's' : w);
+
+async function api(path, params, signal) {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params || {})) if (v !== '' && v != null) q.set(k, v);
+  const r = await fetch('/api/' + path + '?' + q, { signal });
+  const j = await r.json().catch(() => ({ error: 'réponse illisible' }));
+  if (r.status === 401) { login(); throw new DOMException('', 'AbortError'); }
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// ---- état : tout est dans l'adresse, pour les liens et le bouton Précédent ----
+const RANGES = [['15m', '15 min', 9e5], ['1h', '1 h', 36e5], ['6h', '6 h', 216e5], ['24h', '24 h', 864e5], ['7d', '7 j', 6048e5]];
+let st = {}, hosts = [], skewNow = 0, timer, ctl, lastView = '';
+function read() {
+  const [path, q] = location.hash.slice(1).split('?');
+  const p = Object.fromEntries(new URLSearchParams(q || ''));
+  const [, view, id] = (path || '/carte').split('/');
+  st = { ...p, view: view || 'carte', id: +id || 0 };
+  if (!(+st.from < +st.to)) { delete st.from; delete st.to; if (!RANGES.some(r => r[0] === st.r)) st.r = '1h'; }
+}
+function link(c) {
+  const n = { ...st, ...c }, { view, id, ...q } = n;
+  if (c.from) delete q.r;
+  if (c.r) { delete q.from; delete q.to; }
+  for (const k in q) if (q[k] === '' || q[k] == null) delete q[k];
+  return '#/' + view + (id && view === 'machine' ? '/' + id : '') + '?' + new URLSearchParams(q);
+}
+const clean = { q: '', kind: '', tab: '', peer: '', peerIP: '', proc: '', ph: '' };
+const go = (c, replace) => { const l = link(c); replace ? location.replace(l) : location.hash = l; };
+function win() {
+  if (st.from) return [+st.from, +st.to];
+  const now = Date.now() + skewNow;
+  return [now - RANGES.find(r => r[0] === st.r)[2], now];
+}
+const hostById = id => hosts.find(x => x.id === id);
+const hostName = id => hostById(id)?.label || 'machine ' + id;
+const online = x => x.lastSeen > Date.now() + skewNow - 30000;
+
+// ---- cadre ----
+function login(msg) {
+  clearTimeout(timer);
+  lastView = '';
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true, 'aria-label': 'Mot de passe', placeholder: 'Mot de passe' });
+  const out = h('div', { class: 'bad', role: 'alert' }, msg || '');
+  $('#app').replaceChildren(h('form', {
+    class: 'login panel', onsubmit: async e => {
+      e.preventDefault();
+      const r = await fetch('/api/login', { method: 'POST', body: JSON.stringify({ password: pw.value }) });
+      if (r.ok) return render();
+      out.textContent = (await r.json()).error;
+      pw.select();
+    }
+  }, h('h1', {}, 'Boîte noire'), pw, h('button', { class: 'primary' }, 'Se connecter'), out));
+  pw.focus();
+}
+
+function header(from, to) {
+  const shift = d => { const w = to - from; go({ from: Math.round(from + d * w), to: Math.round(to + d * w) }); };
+  const a = h('input', { type: 'datetime-local', step: 1, 'aria-label': 'Début', value: local(from) });
+  const b = h('input', { type: 'datetime-local', step: 1, 'aria-label': 'Fin', value: local(to) });
+  const apply = () => { const x = +new Date(a.value), y = +new Date(b.value); if (x < y) go({ from: x, to: y }); };
+  a.addEventListener('change', apply); b.addEventListener('change', apply);
+  return h('header', {},
+    h('a', { class: 'brand', href: link({ view: 'carte', ...clean }) }, h('img', { src: 'icon.svg', alt: '' }), 'Boîte noire'),
+    h('nav', {}, h('a', { href: link({ view: 'carte', ...clean }), class: st.view === 'carte' && 'on' }, 'Carte'),
+      h('a', { href: link({ view: 'recherche', ...clean }), class: st.view === 'recherche' && 'on' }, 'Recherche'),
+      st.view === 'machine' && h('a', { class: 'on', href: link({}) }, hostName(st.id))),
+    h('div', { class: 'time' },
+      h('div', { class: 'seg' }, RANGES.map(([k, n]) => h('button', { class: !st.from && st.r === k && 'on', onclick: () => go({ r: k }) }, n))),
+      h('button', { title: 'Période précédente', 'aria-label': 'Période précédente', onclick: () => shift(-1) }, '‹'), a, '–', b,
+      h('button', { title: 'Période suivante', 'aria-label': 'Période suivante', onclick: () => shift(1) }, '›'),
+      h('button', { onclick: async () => { await fetch('/api/logout', { method: 'POST' }); login(); } }, 'Quitter')));
+}
+
+async function render(auto) {
+  clearTimeout(timer);
+  ctl?.abort();
+  const { signal } = ctl = new AbortController();
+  read();
+  tip();
+  try {
+    const x = await api('hosts', {}, signal);
+    hosts = x.hosts; skewNow = x.now - Date.now();
+    const [from, to] = win();
+    const view = { machine: machineView, recherche: searchView }[st.view] || mapView;
+    // Un rafraîchissement ne touche pas à ce que la personne est en train de saisir.
+    const main = await view(from, to, signal);
+    if (signal.aborted) return;
+    const f = document.activeElement, keep = f?.dataset?.keep, pos = f?.selectionStart, top = scrollY;
+    if (!(auto && f?.type === 'datetime-local')) {
+      $('#app').replaceChildren(header(from, to), h('main', {}, main));
+      if (keep) { const n = $(`[data-keep="${keep}"]`); n?.focus(); n?.setSelectionRange?.(pos, pos); }
+      const key = st.view + st.id;
+      scrollTo(0, key === lastView ? top : 0);
+      lastView = key;
+      main.after?.();
+    }
+    await drawer(signal);
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    $('#app').querySelector('.err')?.remove();
+    const box = h('div', { class: 'err', role: 'alert' }, 'Impossible de charger les données : ' + e.message);
+    $('main') ? $('main').prepend(box) : $('#app').replaceChildren(box);
+  }
+  if (!st.from && !signal.aborted) timer = setTimeout(() => dragging ? render.later = true : render(true), 10000);
+}
+let dragging = false;
+
+function tip(e, ...kids) {
+  const t = $('#tip');
+  if (!e) { t.hidden = true; return; }
+  t.replaceChildren(...kids.flat().filter(Boolean));
+  t.hidden = false;
+  const r = t.getBoundingClientRect();
+  t.style.left = Math.min(e.clientX + 14, innerWidth - r.width - 8) + 'px';
+  t.style.top = (e.clientY + 14 + r.height > innerHeight ? e.clientY - r.height - 10 : e.clientY + 14) + 'px';
+}
+
+// ---- carte ----
+const SERVICES = { 22: 'ssh', 25: 'smtp', 53: 'dns', 80: 'http', 123: 'ntp', 389: 'ldap', 443: 'https', 445: 'smb', 514: 'syslog', 636: 'ldaps', 873: 'rsync', 2049: 'nfs', 3306: 'mysql', 5432: 'postgresql', 5672: 'amqp', 6379: 'redis', 6443: 'kubernetes', 8080: 'http', 8443: 'https', 9092: 'kafka', 9200: 'elasticsearch', 11211: 'memcached', 27017: 'mongodb' };
+const portName = p => p.port + '/' + p.proto + (SERVICES[p.port] ? ' ' + SERVICES[p.port] : '');
+const EXT_MAX = 12;
+let pos = {}, viewBox = null, sel = null;
+try { pos = JSON.parse(localStorage.bnPos || '{}'); } catch { }
+
+function buildGraph(edges) {
+  const nodes = new Map(), out = new Map(), weight = new Map();
+  for (const x of hosts) nodes.set('h' + x.id, { id: 'h' + x.id, host: x, name: x.label });
+  for (const e of edges) for (const ip of [e.srcIP, e.dstIP]) if (ip) weight.set(ip, (weight.get(ip) || 0) + e.out + e.back + e.conns);
+  const top = new Set([...weight].sort((a, b) => b[1] - a[1]).slice(0, weight.size > EXT_MAX + 1 ? EXT_MAX : EXT_MAX + 1).map(x => x[0]));
+  const end = (id, ip) => {
+    if (id) return 'h' + id;
+    if (st.ext === '0') return null;
+    const k = top.has(ip) ? 'x' + ip : 'autres';
+    if (!nodes.has(k)) nodes.set(k, { id: k, ip: k === 'autres' ? null : ip, name: k === 'autres' ? (weight.size - top.size) + ' autres adresses' : ip });
+    return k;
+  };
+  for (const e of edges) {
+    const a = end(e.src, e.srcIP), b = end(e.dst, e.dstIP);
+    if (!a || !b || !nodes.has(a) || !nodes.has(b)) continue;
+    const k = a + '>' + b, o = out.get(k);
+    if (!o) out.set(k, { ...e, id: k, a, b, ports: [...e.ports] });
+    else { for (const f of ['conns', 'fails', 'out', 'back']) o[f] += e[f]; mergePorts(o.ports, e.ports); }
+  }
+  return { nodes: [...nodes.values()], edges: [...out.values()] };
+}
+function mergePorts(into, more) {
+  for (const p of more) {
+    const o = into.find(x => x.port === p.port && x.proto === p.proto);
+    if (o) { o.conns += p.conns; o.fails += p.fails; o.bytes += p.bytes; } else into.push({ ...p });
+  }
+  into.sort((a, b) => b.bytes - a.bytes || b.conns - a.conns);
+}
+
+// Disposition par forces, calculée d'un coup. Les positions connues ne bougent
+// pas : la carte reste reconnaissable d'un rafraîchissement à l'autre.
+function layout(g) {
+  const fresh = g.nodes.filter(n => !pos[n.id]);
+  g.nodes.forEach((n, i) => {
+    const r = n.host ? 170 : 330, t = i / g.nodes.length * 2 * Math.PI;
+    n.x = pos[n.id]?.[0] ?? r * Math.cos(t); n.y = pos[n.id]?.[1] ?? r * Math.sin(t);
+    n.free = !pos[n.id];
+  });
+  if (fresh.length) {
+    const by = Object.fromEntries(g.nodes.map(n => [n.id, n]));
+    for (let k = 0, heat = 40; k < 400; k++, heat *= .988) {
+      for (const n of g.nodes) n.fx = -n.x * .012, n.fy = -n.y * .02;
+      for (let i = 0; i < g.nodes.length; i++) for (let j = 0; j < i; j++) {
+        const a = g.nodes[i], b = g.nodes[j];
+        let dx = a.x - b.x || .1 * (i - j), dy = (a.y - b.y || .1) * 1.6;
+        const f = 26000 / Math.max(dx * dx + dy * dy, 100) / Math.sqrt(dx * dx + dy * dy);
+        a.fx += dx * f; a.fy += dy * f; b.fx -= dx * f; b.fy -= dy * f;
+      }
+      for (const e of g.edges) {
+        const a = by[e.a], b = by[e.b], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, f = (d - 210) * .04 / d;
+        a.fx += dx * f; a.fy += dy * f; b.fx -= dx * f; b.fy -= dy * f;
+      }
+      for (const n of g.nodes) if (n.free) {
+        const m = Math.hypot(n.fx, n.fy) || 1, c = Math.min(m, heat) / m;
+        n.x += n.fx * c; n.y += n.fy * c;
+      }
+    }
+    savePos(g);
+  }
+}
+function savePos(g) {
+  for (const n of g.nodes) pos[n.id] = [Math.round(n.x), Math.round(n.y)];
+  try { localStorage.bnPos = JSON.stringify(pos); } catch { }
+}
+const halfW = n => n.host ? Math.max(38, n.name.length * 4.2 + 14) : 7;
+
+async function mapView(from, to, signal) {
+  const g = buildGraph(await api('graph', { from, to }, signal));
+  layout(g);
+  const by = Object.fromEntries(g.nodes.map(n => [n.id, n]));
+  if (sel && !by[sel] && !g.edges.some(e => e.id === sel)) sel = null;
+  const svg = s('svg', { role: 'img', 'aria-label': 'Carte des échanges entre machines' }), side = h('aside', { class: 'side' });
+  const pairs = new Set(g.edges.map(e => e.id));
+
+  function geom(e) {
+    const a = by[e.a], b = by[e.b], bend = pairs.has(e.b + '>' + e.a) ? 26 : 0;
+    const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+    const cx = (a.x + b.x) / 2 - dy / d * bend * 2, cy = (a.y + b.y) / 2 + dx / d * bend * 2;
+    const edgeAt = (n, tx, ty, gap) => { // bord du nœud, en direction du point de contrôle
+      const ux = tx - n.x, uy = ty - n.y, w = halfW(n) + gap, hh = (n.host ? 17 : 7) + gap;
+      const k = n.host ? Math.min(w / Math.abs(ux || 1e-6), hh / Math.abs(uy || 1e-6)) : hh / (Math.hypot(ux, uy) || 1);
+      return [n.x + ux * k, n.y + uy * k];
+    };
+    const [x1, y1] = edgeAt(a, cx, cy, 1), [x2, y2] = edgeAt(b, cx, cy, 9), t = Math.atan2(y2 - cy, x2 - cx);
+    const tipX = x2 + 8 * Math.cos(t), tipY = y2 + 8 * Math.sin(t), p = (o, r) => (x2 + r * Math.cos(t + o)) + ',' + (y2 + r * Math.sin(t + o));
+    return [`M${x1},${y1}Q${cx},${cy} ${x2},${y2}`, `${tipX},${tipY} ${p(Math.PI / 2, 5)} ${p(-Math.PI / 2, 5)}`];
+  }
+  function draw() {
+    const near = new Set([sel]);
+    for (const e of g.edges) if (e.a === sel || e.b === sel || e.id === sel) near.add(e.id).add(e.a).add(e.b);
+    const cls = (id, on) => (on ? ' on' : '') + (sel && !near.has(id) ? ' dim' : '');
+    svg.replaceChildren(...g.edges.flatMap(e => {
+      const [d, arrow] = geom(e), allFail = e.fails && e.fails >= e.conns;
+      const c = cls(e.id, near.has(e.id) && sel) + (allFail ? ' fail' : '');
+      return [s('path', { d, class: 'edge' + c, 'stroke-width': Math.min(1 + Math.log10(1 + (e.out + e.back) / 1000), 7).toFixed(1) }), s('polygon', { points: arrow, class: 'arrow' + c }),
+        s('path', { d, class: 'hit', 'data-id': e.id, onclick: () => pick(e.id), onpointermove: ev => tip(ev, edgeTip(e, by)), onpointerleave: () => tip() })];
+    }), ...g.nodes.map(n => {
+      const w = halfW(n), el = s('g', { class: 'node' + (n.host ? online(n.host) ? '' : ' off' : ' ext') + cls(n.id, n.id === sel), transform: `translate(${n.x},${n.y})`, tabindex: 0, role: 'button', 'aria-label': n.name,
+        onkeydown: ev => { if (ev.key === 'Enter') pick(n.id); }, ondblclick: () => n.host && go({ view: 'machine', id: n.host.id }) },
+        n.host ? s('rect', { x: -w, y: -17, width: 2 * w, height: 34, rx: 7 }) : s('circle', { r: 7 }),
+        s('text', { y: n.host ? 4.5 : 21 }, n.name));
+      el.addEventListener('pointerdown', ev => dragNode(ev, n, el));
+      return el;
+    }));
+  }
+  function frame() {
+    if (!viewBox) {
+      const xs = g.nodes.map(n => n.x), ys = g.nodes.map(n => n.y), r = svg.getBoundingClientRect(), pad = 90;
+      let w = Math.max(...xs) - Math.min(...xs) + 2 * pad, hh = Math.max(...ys) - Math.min(...ys) + 2 * pad;
+      const k = Math.max(w / (r.width || 1), hh / (r.height || 1), .8), cx = (Math.max(...xs) + Math.min(...xs)) / 2, cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+      w = r.width * k; hh = r.height * k;
+      viewBox = [cx - w / 2, cy - hh / 2, w, hh];
+    }
+    svg.setAttribute('viewBox', viewBox.join(' '));
+  }
+  const pick = id => { sel = sel === id ? null : id; draw(); panel(); };
+  const scale = () => viewBox[2] / svg.getBoundingClientRect().width;
+  function track(ev, move, done) {
+    ev.preventDefault(); ev.stopPropagation();
+    dragging = true;
+    const x0 = ev.clientX, y0 = ev.clientY;
+    let moved = false;
+    const m = e => { if (moved || Math.hypot(e.clientX - x0, e.clientY - y0) > 4) { moved = true; tip(); move((e.clientX - x0) * scale(), (e.clientY - y0) * scale()); } };
+    const u = () => { removeEventListener('pointermove', m); removeEventListener('pointerup', u); removeEventListener('pointercancel', u); dragging = false; done(moved); if (render.later) { render.later = false; render(true); } };
+    addEventListener('pointermove', m); addEventListener('pointerup', u); addEventListener('pointercancel', u);
+  }
+  let lastClick = 0;
+  function dragNode(ev, n) {
+    const x = n.x, y = n.y;
+    track(ev, (dx, dy) => { n.x = x + dx; n.y = y + dy; draw(); }, moved => {
+      if (moved) return savePos(g);
+      const t = Date.now();
+      if (n.host && t - lastClick < 350) return go({ view: 'machine', id: n.host.id });
+      lastClick = t;
+      if (sel !== n.id) pick(n.id);
+    });
+  }
+  svg.addEventListener('pointerdown', ev => {
+    if (ev.target !== svg) return;
+    const [x, y] = viewBox;
+    track(ev, (dx, dy) => { viewBox[0] = x - dx; viewBox[1] = y - dy; frame(); }, moved => { if (!moved && sel) pick(sel); });
+  });
+  svg.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const r = svg.getBoundingClientRect(), k = Math.exp(Math.sign(ev.deltaY) * .12), px = viewBox[0] + (ev.clientX - r.left) * scale(), py = viewBox[1] + (ev.clientY - r.top) * scale();
+    if (viewBox[2] * k < 150 || viewBox[2] * k > 20000) return;
+    viewBox = [px - (px - viewBox[0]) * k, py - (py - viewBox[1]) * k, viewBox[2] * k, viewBox[3] * k];
+    frame();
+  }, { passive: false });
+
+  function edgeRow(e, me) {
+    const o = by[e.a === me ? e.b : e.a];
+    return h('button', { class: 'row', onclick: () => pick(e.id) }, h('span', { class: 'grow' }, o.name, h('div', { class: 'muted' }, e.ports.slice(0, 3).map(portName).join(', '))),
+      e.fails > 0 && h('span', { class: 'bad' }, plural(e.fails, 'échec')), h('span', { class: 'num' }, bytes(e.out + e.back)));
+  }
+  const show = (...k) => side.replaceChildren(...k.flat().filter(Boolean));
+  function panel() {
+    const n = by[sel], e = g.edges.find(x => x.id === sel);
+    if (n) {
+      const out = g.edges.filter(x => x.a === n.id), inn = g.edges.filter(x => x.b === n.id);
+      show(h('h2', {}, n.name),
+        n.host && h('div', { class: 'muted' }, hostLine(n.host)),
+        h('div', { class: 'act' }, n.host ? h('button', { class: 'primary', onclick: () => go({ view: 'machine', id: n.host.id }) }, 'Explorer cette machine')
+          : n.ip && h('button', { onclick: () => go({ view: 'recherche', ...clean, tab: 'conns', peerIP: n.ip }) }, 'Voir ses connexions')),
+        out.length > 0 && h('h3', {}, 'Se connecte à'), ...out.map(x => edgeRow(x, n.id)),
+        inn.length > 0 && h('h3', {}, 'Reçoit des connexions de'), ...inn.map(x => edgeRow(x, n.id)),
+        !out.length && !inn.length && h('p', { class: 'muted' }, 'Aucun échange avec une autre machine sur cette période.'));
+    } else if (e) {
+      const a = by[e.a], b = by[e.b], from = a.host || b.host;
+      show(h('h2', {}, a.name + ' → ' + b.name),
+        h('dl', {}, h('dt', {}, 'Connexions'), h('dd', {}, num(e.conns), e.fails > 0 && h('span', { class: 'bad' }, ' dont ' + plural(e.fails, 'échec'))),
+          h('dt', {}, 'Vers ' + b.name), h('dd', {}, bytes(e.out)), h('dt', {}, 'Vers ' + a.name), h('dd', {}, bytes(e.back))),
+        (a.host && b.host || (a.host ? b : a).ip) && h('div', { class: 'act' }, h('button', { class: 'primary', onclick: () => go({ view: 'machine', id: from.id, ...clean, tab: 'conns', kind: a.host ? 'out' : 'in', ...(a.host && b.host ? { peer: b.host.id } : { peerIP: (a.host ? b : a).ip }) }) }, 'Voir ces connexions')),
+        h('h3', {}, 'Services'),
+        h('table', {}, h('tr', {}, h('th', {}, 'Port'), h('th', {}, 'Programme'), h('th', { class: 'num' }, 'Connexions'), h('th', { class: 'num' }, 'Volume')),
+          e.ports.map(p => h('tr', {}, h('td', {}, portName(p)), h('td', {}, p.comm), h('td', { class: 'num' + (p.fails && p.fails >= p.conns ? ' bad' : '') }, num(p.conns)), h('td', { class: 'num' }, bytes(p.bytes))))));
+    } else {
+      show(h('h2', {}, plural(hosts.length, 'machine')),
+        h('p', { class: 'muted' }, 'Cliquez une machine ou un lien pour le détail, double-cliquez une machine pour l’explorer.'),
+        ...hosts.map(x => h('button', { class: 'row', onclick: () => pick('h' + x.id) }, h('span', { class: 'dot' + (online(x) ? '' : ' off') }), h('span', { class: 'grow' }, x.label, h('div', { class: 'muted' }, x.lastSeen ? x.os : 'jamais connectée')),
+          !online(x) && x.lastSeen > 0 && h('span', { class: 'muted' }, 'muette depuis ' + dur(Date.now() + skewNow - x.lastSeen)))),
+        !hosts.length && h('p', {}, 'Inscrivez une première machine sur le serveur : ', h('span', { class: 'mono' }, 'bn-server agent add NOM')));
+    }
+  }
+  const main = h('div', { class: 'map' }, h('div', { class: 'stage' },
+    h('div', { class: 'tools' }, h('button', { class: st.ext !== '0' && 'on', 'aria-pressed': String(st.ext !== '0'), onclick: () => { viewBox = null; go({ ext: st.ext === '0' ? '' : '0' }); } }, 'Adresses extérieures'),
+      h('button', { onclick: () => { pos = {}; viewBox = null; render(); } }, 'Réorganiser')), svg,
+    h('div', { class: 'key' }, 'La flèche va du client vers le serveur, son épaisseur suit le volume échangé. Trait rouge pointillé : toutes les connexions ont échoué.')), side);
+  main.after = () => { frame(); draw(); panel(); };
+  return main;
+}
+const edgeTip = (e, by) => [h('div', {}, by[e.a].name + ' → ' + by[e.b].name), h('div', {}, 'Connexions', h('b', {}, num(e.conns))), e.fails > 0 && h('div', { class: 'bad' }, 'Échecs', h('b', {}, num(e.fails))),
+  h('div', {}, 'Volume', h('b', {}, bytes(e.out + e.back))), h('div', { class: 'muted' }, e.ports.slice(0, 4).map(portName).join(', '))];
+const hostLine = x => [x.os, 'Linux ' + x.kernel, x.cpus + ' CPU', bytes(x.memKB * 1024) + ' de mémoire', (x.addrs || []).slice(0, 4).join(', ')].filter(Boolean).join(' · ');
+
+// ---- machine ----
+async function machineView(from, to, signal) {
+  const x = hostById(st.id);
+  if (!x) return h('div', { class: 'empty' }, 'Cette machine n’existe pas.');
+  if (!x.lastSeen) return h('div', { class: 'empty' }, 'Cette machine est inscrite, mais son agent ne s’est encore jamais connecté.');
+  const tab = st.tab || 'procs';
+  const [tl, body] = await Promise.all([api('timeline', { host: x.id, from, to, n: 120 }, signal), tabBody(tab, x.id, from, to, signal)]);
+  const TABS = [['procs', 'Processus et commandes'], ['conns', 'Connexions'], ['listen', 'Ports en écoute']];
+  return h('div', { class: 'page' },
+    h('div', { class: 'head' }, h('h1', {}, x.label), x.name && x.name !== x.label && h('span', {}, x.name), h('span', { class: 'muted' }, hostLine(x))),
+    (!online(x) || x.lost > 0 || x.missing || Math.abs(x.skew) > 5000) && h('div', { class: 'warn' },
+      !online(x) && h('div', {}, 'Muette depuis ' + dur(Date.now() + skewNow - x.lastSeen) + ' (dernières données : ' + stamp(x.lastSeen) + ').'),
+      x.missing && h('div', {}, 'Son noyau ne permet pas de collecter : ' + x.missing.join(', ') + '.'),
+      x.lost > 0 && h('div', {}, plural(x.lost, 'événement perdu', 'événements perdus') + ' depuis l’inscription : la machine en produisait trop vite.'),
+      Math.abs(x.skew) > 5000 && h('div', {}, 'Son horloge a ' + dur(Math.abs(x.skew)) + (x.skew > 0 ? ' d’avance' : ' de retard') + ' sur le serveur : la chronologie est décalée d’autant.')),
+    h('section', { class: 'panel charts' }, h('div', { class: 'bar' }, h('span', { class: 'muted' }, 'Glissez sur un graphique pour zoomer sur une période.'),
+      h('button', { onclick: () => go({ from: Math.round(from - (to - from) / 2), to: Math.round(Math.min(to + (to - from) / 2, Math.max(to, Date.now() + skewNow))) }) }, 'Dézoomer')),
+      chart(tl, from, to, 'Charge', [['cpu', 'CPU', 'blue'], ['mem', 'Mémoire', 'orange']], 'line'),
+      chart(tl, from, to, 'Programmes lancés', [['execs', 'Programmes', 'blue']], 'bar'),
+      chart(tl, from, to, 'Connexions ouvertes', [['in', 'Entrantes', 'blue'], ['out', 'Sortantes', 'aqua'], ['fails', 'Échouées', 'crit']], 'bar', true)),
+    h('section', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([k, n]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), class: k === tab && 'on', onclick: () => go({ ...clean, tab: k }) }, n))), body));
+}
+
+function nice(m) { const p = 10 ** Math.floor(Math.log10(m || 1)); return Math.max(1, [1, 2, 5, 10].find(k => k * p >= m) * p); }
+function ticks(from, to) {
+  const steps = [1e3, 5e3, 1e4, 3e4, 6e4, 3e5, 6e5, 18e5, 36e5, 108e5, 216e5, 432e5, 864e5, 1728e5, 6048e5], st = steps.find(x => (to - from) / x <= 8) || 6048e5;
+  const off = new Date(from).getTimezoneOffset() * 60000, out = [];
+  for (let t = Math.ceil((from - off) / st) * st + off; t <= to; t += st) out.push([t, st >= 864e5 ? date(t, { day: '2-digit', month: '2-digit' }) : date(t, { hour: '2-digit', minute: '2-digit', ...(st < 6e4 && { second: '2-digit' }) })]);
+  return out;
+}
+function chart(tl, from, to, title, series, kind, axis) {
+  const W = 1000, L = 44, H = kind === 'line' ? 90 : 70, B = tl.buckets, hh = H + (axis ? 20 : 4);
+  const max = kind === 'line' ? 100 : nice(Math.max(...B.map(b => series.reduce((a, [k]) => a + b[k], 0))));
+  const svg = s('svg', { viewBox: `0 0 ${W} ${hh}`, height: hh, role: 'img', 'aria-label': title });
+  // La largeur réelle n'est connue qu'une fois affichée : on dessine alors.
+  const paint = w => {
+    if (!w) return;
+    const X = t => L + (t - from) / (to - from) * (w - L - 4), Y = v => H - v / max * (H - 8);
+    svg.setAttribute('viewBox', `0 0 ${w} ${hh}`);
+    const kids = [0, max / 2, max].map(v => (v === max / 2 && v % 1) ? null : [s('line', { class: 'g', x1: L, x2: w - 4, y1: Y(v), y2: Y(v) }), s('text', { x: L - 6, y: Y(v) + 4, 'text-anchor': 'end' }, num(v) + (kind === 'line' ? ' %' : ''))]);
+    if (axis) for (const [t, n] of ticks(from, to)) kids.push(s('text', { x: X(t), y: H + 16, 'text-anchor': X(t) > w - 30 ? 'end' : 'middle' }, n));
+    if (kind === 'line') for (const [k, , c] of series) {
+      let d = '', last = -Infinity;
+      B.forEach((b, i) => { if (b[k] == null) return; d += (i - last <= Math.max(1, Math.ceil(25000 / tl.step)) ? 'L' : 'M') + X(b.t + tl.step / 2).toFixed(1) + ',' + Y(b[k]).toFixed(1); last = i; });
+      kids.push(s('path', { d, class: 's-' + c, 'stroke-linecap': 'round' }));
+    } else for (const b of B) {
+      let v = 0;
+      const x = X(b.t), bw = Math.max(X(b.t + tl.step) - x - 2, 1);
+      for (const [k, , c] of series) if (b[k]) { kids.push(s('rect', { class: 'f-' + c, x, width: bw, y: Y(v + b[k]), height: Math.max(Y(v) - Y(v + b[k]) - (v ? 1 : 0), 1), rx: Math.min(2, bw / 3) })); v += b[k]; }
+    }
+    const cross = s('line', { class: 'x', y1: 0, y2: H, visibility: 'hidden' }), brush = s('rect', { class: 'brush', y: 0, height: H, visibility: 'hidden' });
+    svg.replaceChildren(...kids.flat(2).filter(Boolean), cross, brush);
+    const at = e => { const r = svg.getBoundingClientRect(); return Math.min(Math.max(from + (e.clientX - r.left - L) / (w - L - 4) * (to - from), from), to); };
+    svg.onpointermove = e => {
+      const b = B[Math.min(Math.floor((at(e) - from) / tl.step), B.length - 1)];
+      if (!b) return;
+      const x = X(b.t + tl.step / 2);
+      cross.setAttribute('x1', x); cross.setAttribute('x2', x); cross.setAttribute('visibility', 'visible');
+      tip(e, h('div', { class: 'muted' }, when(b.t) + ' – ' + clock(b.t + tl.step)), series.map(([k, n, c]) => h('div', {}, h('i', { class: 'dot c-' + c }), n, h('b', {}, b[k] == null ? 'pas de donnée' : kind === 'line' ? Math.round(b[k]) + ' %' : num(b[k])))));
+    };
+    svg.onpointerleave = () => { cross.setAttribute('visibility', 'hidden'); tip(); };
+    svg.onpointerdown = e => {
+      if (e.button) return;
+      const t0 = at(e);
+      dragging = true;
+      svg.setPointerCapture(e.pointerId);
+      const m = ev => { const a = X(Math.min(t0, at(ev))), z = X(Math.max(t0, at(ev))); brush.setAttribute('x', a); brush.setAttribute('width', z - a); brush.setAttribute('visibility', 'visible'); };
+      const u = ev => {
+        svg.removeEventListener('pointermove', m); dragging = false;
+        const a = Math.round(Math.min(t0, at(ev))), z = Math.round(Math.max(t0, at(ev)));
+        brush.setAttribute('visibility', 'hidden');
+        if (X(z) - X(a) > 6 && ev.type === 'pointerup') go({ from: a, to: Math.max(z, a + 1000) });
+        else if (render.later) { render.later = false; render(true); }
+      };
+      svg.addEventListener('pointermove', m);
+      svg.addEventListener('pointerup', u, { once: true });
+      svg.addEventListener('pointercancel', u, { once: true });
+    };
+  };
+  new ResizeObserver(r => paint(Math.round(r[0].contentRect.width))).observe(svg);
+  return h('div', { class: 'chart' }, h('div', { class: 't' }, h('b', {}, title), series.length > 1 && series.map(([, n, c]) => h('span', { class: 'key-i' }, h('i', { class: 'c-' + c }), n))), svg);
+}
+
+// ---- listes ----
+let typing;
+function filters(kinds, hint, total, max) {
+  return h('div', { class: 'filters' },
+    h('input', { type: 'search', 'data-keep': 'q', placeholder: hint, 'aria-label': hint, value: st.q || '', oninput: e => { clearTimeout(typing); const v = e.target.value; typing = setTimeout(() => go({ q: v }, true), 300); } }),
+    h('select', { 'aria-label': 'Filtre', 'data-keep': 'kind', onchange: e => go({ kind: e.target.value }) }, kinds.map(([k, n]) => h('option', { value: k, selected: k === (st.kind || '') }, n))),
+    (st.peer || st.peerIP) && h('span', { class: 'chip' }, 'avec ' + (st.peer ? hostName(+st.peer) : st.peerIP), h('button', { 'aria-label': 'Retirer ce filtre', onclick: () => go({ peer: '', peerIP: '' }) }, '×')),
+    h('span', { class: 'muted' }, total >= max ? 'plus de ' + num(max) + ' résultats' : plural(total, 'résultat')));
+}
+async function list(path, params, cols, row, kinds, hint, signal) {
+  const page = 200, r = await api(path, { ...params, limit: page }, signal);
+  const body = h('tbody', {}, r.rows.map(row));
+  let n = r.rows.length;
+  const more = h('button', { class: 'more', hidden: n >= r.total, onclick: async () => {
+    more.disabled = true;
+    clearTimeout(timer); // sinon le rafraîchissement replierait la liste
+    try { const x = await api(path, { ...params, limit: page, offset: n }); body.append(...x.rows.map(row)); n += x.rows.length; more.hidden = !x.rows.length || n >= r.total; } finally { more.disabled = false; }
+  } }, 'Afficher la suite');
+  return h('div', {}, filters(kinds, hint, r.total, r.max),
+    r.total ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, cols.filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', ''))))), body)) : h('div', { class: 'empty' }, 'Rien sur cette période.'), more);
+}
+const opener = (host, id) => ({ class: 'click', tabindex: 0, onclick: () => getSelection().isCollapsed && go({ ph: host, proc: id }), onkeydown: e => { if (e.key === 'Enter') go({ ph: host, proc: id }); } });
+function result(p) {
+  if (p.oom) return h('span', { class: 'bad' }, 'tué, mémoire épuisée');
+  if (!p.end) return h('span', { class: 'muted' }, 'en cours');
+  if (p.guess) return h('span', { class: 'muted' }, 'fin inconnue');
+  if (p.signal) return h('span', { class: 'bad' }, 'signal ' + p.signal);
+  return p.code ? h('span', { class: 'bad' }, 'code ' + p.code) : 'ok';
+}
+function life(x, from, to, bad) {
+  const a = Math.max(0, (x.start - from) / (to - from)) * 110, b = Math.min(1, ((x.end || to) - from) / (to - from)) * 110;
+  return s('svg', { class: 'life', viewBox: '0 0 110 14' }, s('rect', { y: 5, width: 110, height: 4, rx: 2 }), s('rect', { class: 'v' + (bad ? ' bad' : ''), x: Math.min(a, 107), y: 3, width: Math.max(b - a, 3), height: 8, rx: 1.5 }));
+}
+const machineCell = (all, id) => all && h('td', { class: 'nw' }, hostName(id));
+function procsList(host, from, to, signal) {
+  const all = !host;
+  return list('procs', { host, from, to, q: st.q, kind: st.kind ?? '' }, [all && 'Machine', 'Début', 'Présence', '#Durée', '#PID', 'Utilisateur', 'Commande', 'Résultat'], p =>
+    h('tr', opener(p.host, p.id), machineCell(all, p.host), h('td', { class: 'nw' }, when(p.start)), h('td', {}, life(p, from, to, p.code || p.signal || p.oom)), h('td', { class: 'num' }, p.end ? dur(p.end - p.start) : ''), h('td', { class: 'num' }, p.pid),
+      h('td', { class: 'nw' }, p.user, p.login && p.login !== p.user && h('span', { class: 'muted' }, ' (' + p.login + ')')), h('td', { class: 'cmd mono' }, h('span', { title: p.cmd }, p.cmd || '[' + p.comm + ']')), h('td', { class: 'nw' }, result(p))),
+    [['', 'Tous les processus'], ['exec', 'Programmes lancés'], ['failed', 'En échec']], 'Commande, utilisateur, service, PID', signal);
+}
+const peerName = c => c.peer ? hostName(c.peer) : c.raddr;
+const ap = (a, p) => (a.includes(':') ? '[' + a + ']' : a) + ':' + p;
+function connRow(all, from, to) {
+  return c => h('tr', c.proc ? opener(c.host, c.proc) : {}, machineCell(all, c.host), h('td', { class: 'nw' }, c.existing ? 'avant ' : '', when(c.start)), from && h('td', {}, life(c, from, to, c.failed)), h('td', { class: 'num' }, c.end ? dur(c.end - c.start) : ''),
+    h('td', { class: 'nw' }, c.in ? '← reçue' : '→ émise'), h('td', { class: 'nw' }, c.peer ? [peerName(c), h('span', { class: 'muted' }, ' ' + c.raddr)] : c.raddr), h('td', { class: 'nw' }, portName({ port: c.in ? c.lport : c.rport, proto: c.proto })),
+    h('td', { class: 'nw' }, c.comm, c.pid > 0 && h('span', { class: 'muted' }, ' ' + c.pid)), h('td', { class: 'num' }, bytes(c.tx)), h('td', { class: 'num' }, bytes(c.rx)),
+    h('td', { class: 'nw' }, c.failed ? h('span', { class: 'bad' }, c.err) : !c.end ? h('span', { class: 'muted' }, 'ouverte') : c.guess ? h('span', { class: 'muted' }, 'fin inconnue') : 'fermée'));
+}
+const connCols = (all, wide) => [all && 'Machine', 'Début', wide && 'Présence', '#Durée', 'Sens', 'Distant', 'Service', 'Programme', '#Émis', '#Reçu', 'État'];
+function connsList(host, from, to, signal) {
+  return list('conns', { host, from, to, q: st.q, kind: st.kind, peer: st.peer, peerIP: st.peerIP }, connCols(!host, true), connRow(!host, from, to),
+    [['', 'Toutes les connexions'], ['out', 'Émises'], ['in', 'Reçues'], ['failed', 'Échouées']], 'Adresse, port, programme, PID', signal);
+}
+async function tabBody(tab, host, from, to, signal) {
+  if (tab === 'conns') return connsList(host, from, to, signal);
+  if (tab !== 'listen') return procsList(host, from, to, signal);
+  const l = await api('listeners', { host, from, to }, signal);
+  if (!l.length) return h('div', { class: 'empty' }, 'Aucun port en écoute relevé sur cette période.');
+  return h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, ['Service', 'Adresse', 'Programme', 'Vu de', 'à'].map(x => h('th', {}, x))),
+    l.map(p => h('tr', p.proc ? opener(host, p.proc) : {}, h('td', {}, portName(p)), h('td', { class: 'mono' }, ['0.0.0.0', '::'].includes(p.addr) ? 'toutes' : p.addr), h('td', {}, p.comm || h('span', { class: 'muted' }, 'inconnu'), p.pid > 0 && h('span', { class: 'muted' }, ' ' + p.pid)), h('td', { class: 'nw' }, when(p.first)), h('td', { class: 'nw' }, when(p.last))))));
+}
+
+// ---- recherche sur toutes les machines ----
+async function searchView(from, to, signal) {
+  const conns = st.tab === 'conns';
+  return h('div', { class: 'page' }, h('div', { class: 'head' }, h('h1', {}, 'Recherche'), h('span', { class: 'muted' }, 'sur toutes les machines')),
+    h('section', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, [['', 'Processus et commandes'], ['conns', 'Connexions']].map(([k, n]) => h('button', { role: 'tab', 'aria-selected': String(conns === (k === 'conns')), class: conns === (k === 'conns') && 'on', onclick: () => go({ kind: '', peer: '', peerIP: '', tab: k }) }, n))),
+      await (conns ? connsList : procsList)(0, from, to, signal)));
+}
+
+// ---- détail d'un processus ----
+async function drawer(signal) {
+  if (!st.proc) { $('.drawer')?.remove(); return; }
+  const host = +st.ph, close = () => go({ proc: '', ph: '' });
+  let body;
+  try {
+    const d = await api('proc', { host, id: st.proc }, signal), p = d.proc;
+    const one = q => h('button', { class: 'row', onclick: () => go({ proc: q.id }) }, h('span', { class: 'muted num' }, q.pid), h('span', { class: 'grow mono' }, q.cmd || '[' + q.comm + ']'), h('span', { class: 'muted num' }, when(q.start)));
+    body = [h('h2', {}, p.comm + ' '), h('div', { class: 'muted' }, hostName(host) + ' · PID ' + p.pid), h('pre', { class: 'mono' }, p.cmd || '[' + p.comm + ']'),
+      h('dl', {}, [['Exécutable', p.exe], ['Utilisateur', p.user + (p.login && p.login !== p.user ? ', session ouverte par ' + p.login : '')], ['Service', p.unit], ['Début', stamp(p.start)], ['Fin', p.end ? stamp(p.end) : '—'], ['Durée', p.end ? dur(p.end - p.start) : dur(Math.max(0, Date.now() + skewNow - p.start))], ['Résultat', result(p)], !p.exec && ['Origine', 'copie (fork) de son parent, sans programme propre']]
+        .filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('div', { class: 'act' }, h('button', { onclick: () => go({ view: 'machine', id: host, ...clean, from: p.start - 60000, to: Math.max(p.start + 60000, Math.min(p.end || p.start + 6e5, p.start + 36e5) + 60000) }) }, 'Voir la machine à ce moment')),
+      d.ancestors.length > 0 && [h('h3', {}, 'Lancé par'), d.ancestors.map(one)],
+      d.children.length > 0 && [h('h3', {}, 'A lancé' + (d.children.length === 200 ? ' (200 derniers)' : '')), d.children.map(one)],
+      d.conns.length > 0 && [h('h3', {}, 'Connexions' + (d.conns.length === 200 ? ' (200 dernières)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, connCols(false).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.conns.map(c => connRow(false)({ ...c, proc: 0 }))))]];
+  } catch (e) {
+    if (e.name === 'AbortError') return;
+    body = [h('p', { class: 'muted' }, 'Ce processus n’est pas dans les données : ' + e.message)];
+  }
+  const old = $('.drawer'), top = old?.dataset.id === st.proc ? old.scrollTop : 0;
+  const el = h('aside', { class: 'drawer', 'data-id': st.proc, 'aria-label': 'Détail du processus' }, h('button', { class: 'close', onclick: close }, 'Fermer'), body);
+  old ? old.replaceWith(el) : $('#app').append(el);
+  el.scrollTop = top;
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && st.proc) go({ proc: '', ph: '' }); });
+addEventListener('hashchange', () => render());
+render();

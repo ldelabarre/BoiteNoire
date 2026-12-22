@@ -1,0 +1,111 @@
+# Boîte noire
+
+Boîte noire enregistre l'activité de machines Linux avec eBPF (processus, commandes, connexions réseau), la réunit sur un serveur et la montre dans une interface web : quelle machine parle à quelle machine, puis, pour une machine et une période, tout ce qui a été collecté.
+
+L'idée vient de [clifr](https://github.com/jlruedab/clifr), qui garde ses données sur chaque machine. Boîte noire est un programme distinct, écrit sans reprendre son code.
+
+```
+machine A ─ bn-agent ─┐
+machine B ─ bn-agent ─┼─ HTTPS ─▶ bn-server (SQLite) ─▶ navigateur
+machine C ─ bn-agent ─┘
+```
+
+## Ce qui est collecté
+
+| | |
+|---|---|
+| Processus | chaque lancement et chaque fin, même de quelques millisecondes : commande complète, utilisateur, utilisateur de la session d'origine (à travers `sudo`), parent, service systemd ou conteneur, code de retour, signal, mémoire épuisée |
+| Connexions TCP | les deux sens, avec le programme, la durée, les octets, et les échecs (refusée, délai dépassé) |
+| Échanges UDP | par couple d'adresses et de ports, avec le programme et les octets |
+| Ports en écoute | relevés chaque minute |
+| Charge | CPU et mémoire de la machine, toutes les 10 secondes |
+
+Les fichiers ouverts et le contenu des échanges ne sont pas collectés.
+
+Les mots de passe et jetons reconnaissables dans les lignes de commande (`--password=…`, `TOKEN=…`, `mysql -p…`, `https://nom:secret@…`) sont remplacés par `***` sur la machine, avant l'envoi. Ce filtre reconnaît les formes courantes, pas toutes : traitez la base comme une donnée sensible.
+
+## Installation
+
+Il faut Go 1.27.5 ou plus pour compiler. Les deux programmes sont statiques et se copient tels quels.
+
+```sh
+make            # bin/bn-server et bin/bn-agent, pour x86-64
+make arm64      # bin/arm64/…
+```
+
+### Serveur
+
+```sh
+sudo install bin/bn-server /usr/local/bin/
+sudo useradd --system --home /var/lib/boitenoire --shell /usr/sbin/nologin boitenoire
+sudo install -m 644 deploy/bn-server.service /etc/systemd/system/
+sudo systemctl enable --now bn-server
+sudo journalctl -u bn-server      # le mot de passe de l'interface, affiché une seule fois
+```
+
+L'interface est sur `https://SERVEUR:8443`. Le certificat est auto-signé : le navigateur le signale à la première visite. Pour en changer, ou pour régler le reste, créez `/etc/boitenoire/server.conf` :
+
+```sh
+BN_LISTEN=:8443
+BN_KEEP=720h                       # conservation, 30 jours par défaut
+BN_TLS_CERT=/chemin/cert.pem       # votre certificat
+BN_TLS_KEY=/chemin/cle.pem
+```
+
+Changer le mot de passe : `sudo -u boitenoire bn-server passwd`, puis tapez-le et terminez par Entrée et Ctrl-D.
+
+### Chaque machine
+
+Sur le serveur, inscrivez la machine. La commande affiche le fichier de configuration de son agent, avec un jeton qui n'appartient qu'à elle :
+
+```sh
+sudo -u boitenoire bn-server agent add web01
+```
+
+Sur la machine, collez ce texte dans `/etc/boitenoire/agent.conf` (vérifiez que l'adresse du serveur est joignable), puis :
+
+```sh
+sudo chmod 600 /etc/boitenoire/agent.conf
+sudo install bin/bn-agent /usr/local/bin/
+sudo install -m 644 deploy/bn-agent.service /etc/systemd/system/
+sudo systemctl enable --now bn-agent
+```
+
+`bn-server agent token NOM` remplace un jeton, `bn-server agent remove NOM` efface une machine et ses données.
+
+## Noyaux
+
+L'agent demande Linux 5.8 ou plus avec BTF, ce qui devrait couvrir Debian 11, Ubuntu 22.04, RHEL 9 et leurs successeurs. Il a été essayé sur Ubuntu 24.04 (6.8) et 22.04 (5.15). RHEL 8 (4.18) n'est pas pris en charge.
+
+Certains noyaux allégés, comme `linux-kvm` d'Ubuntu, n'ont pas ftrace. L'agent y fonctionne, sans l'UDP ni le programme des connexions entrantes ; l'interface le signale sur la page de la machine.
+
+## Quand quelque chose tombe
+
+- **Le serveur est injoignable** : l'agent garde ses lots dans `/var/lib/boitenoire-agent` (512 Mo au plus, les plus anciens partent d'abord) et les renvoie dans l'ordre. Un lot reçu deux fois ne compte qu'une fois.
+- **L'agent s'arrête** : ce qui était en cours est marqué « fin inconnue », puis repris au redémarrage si c'est encore là. Ce qui a commencé et fini pendant l'arrêt est perdu.
+- **La machine produit trop d'événements** : ceux qui débordent du tampon du noyau sont comptés, et l'interface l'affiche.
+
+## Sécurité
+
+- Les agents exigent le certificat dont ils ont l'empreinte et refusent le HTTP en clair hors de la machine locale.
+- Un jeton ne permet que d'envoyer, et se lie à la première machine qui s'en sert.
+- L'interface a un seul mot de passe, sans comptes distincts.
+- `root` sur une machine peut arrêter son agent : ce n'est pas un système d'audit inviolable.
+
+## Limites connues
+
+- Une adresse portée par plusieurs machines suivies (les `172.17.0.x` de Docker) ne peut pas être attribuée : elle apparaît comme extérieure.
+- Derrière un NAT ou un répartiteur, le lien s'arrête à l'équipement.
+- Les octets TCP comptent un ou deux octets de plus par connexion (ouverture et fermeture).
+- SQLite convient à quelques dizaines de machines ; au-delà, `internal/server/store.go` et `query.go` sont les seuls fichiers à changer pour une autre base.
+
+## Développement
+
+```
+internal/probe    sondes eBPF (probe.bpf.c) et leur chargeur
+internal/agent    suivi des processus et connexions, réserve sur disque, masquage
+internal/proto    format des lots
+internal/server   stockage, requêtes, HTTP, interface (web/, sans dépendance ni étape de construction)
+```
+
+`make test` lance les tests. Après une modification de `probe.bpf.c`, `make generate` recompile les sondes (il faut `clang`, `llvm` et `libbpf-dev`) ; les objets compilés sont dans le dépôt.

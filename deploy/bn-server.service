@@ -1,0 +1,24 @@
+[Unit]
+Description=Boîte noire : serveur et interface web
+Documentation=https://github.com/ldelabarre/BoiteNoire
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=-/etc/boitenoire/server.conf
+ExecStart=/usr/local/bin/bn-server
+User=boitenoire
+Group=boitenoire
+StateDirectory=boitenoire
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
