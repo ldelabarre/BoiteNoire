@@ -633,17 +633,28 @@ function stopDraft(d) {
   d.state = 'idle';
   go({ gen: '' });
 }
-async function checkDraft(d) {
+// check contrôle d.text ; paint affiche d.check, d'abord vide, puis rempli.
+async function check(d, origin, paint) {
   d.ctl?.abort();
   const { signal } = d.ctl = new AbortController(), [from, to] = win().map(Math.round);
   d.check = null;
-  paintCheck();
+  paint();
   try {
-    const c = await answer(await fetch('/api/sigma/check', { method: 'POST', signal, body: JSON.stringify({ ...d.origin, source: d.text, from, to }) }));
-    if (!signal.aborted) d.check = { ...c, from, to };
+    const c = await answer(await fetch('/api/sigma/check', { method: 'POST', signal, body: JSON.stringify({ ...origin, source: d.text, from, to }) }));
+    if (signal.aborted) return;
+    d.check = { ...c, from, to };
   } catch (e) { if (e.name === 'AbortError') return; d.check = { failed: e.message }; }
-  paintCheck();
+  paint();
 }
+const checkDraft = d => check(d, d.origin, paintCheck);
+const editor = (d, paint, recheck) => {
+  const area = h('textarea', { class: 'mono', spellcheck: 'false', 'aria-label': 'Règle, au format YAML', rows: Math.min(Math.max(d.text.split('\n').length + 1, 14), 34), value: d.text, oninput: () => {
+    d.text = area.value; d.edited = true; d.check = null; d.ctl?.abort(); d.saveError = '';
+    paint();
+    clearTimeout(d.typing); d.typing = setTimeout(recheck, 700);
+  } });
+  return area;
+};
 async function saveDraft(d) {
   d.saving = true; d.saveError = '';
   paintCheck();
@@ -660,7 +671,7 @@ function download(name, text) {
 }
 function draftDrawer() {
   const id = 'gen' + st.ph + '/' + st.proc + '/' + st.gen;
-  if ($('.drawer')?.dataset.id !== id) { showDrawer(id, 'Nouvelle règle Sigma', () => go({ gen: '' }), h('div', { id: 'draft' })); paintDraft(); }
+  if ($('.drawer')?.dataset.id !== id) { showDrawer(id, 'Nouvelle règle Sigma', () => go({ gen: '' }), h('div', { id: 'draft', class: 'edit' })); paintDraft(); }
 }
 const draftShown = () => dr && $('#draft') && +st.ph === dr.origin.host && +st.proc === dr.origin.proc && st.gen === String(dr.origin.conn || 'p');
 function paintDraft() {
@@ -677,33 +688,32 @@ function paintDraft() {
     return tick();
   }
   if (d.state === 'error') return box.replaceChildren(title, ...from, h('div', { class: 'warn', role: 'alert' }, 'La règle n’a pas pu être rédigée : ' + d.error + (/[.!?]$/.test(d.error) ? '' : '.')), h('button', { class: 'primary', onclick: () => startDraft(d) }, 'Réessayer'));
-  const area = h('textarea', { class: 'mono', spellcheck: 'false', 'aria-label': 'Règle, au format YAML', rows: Math.min(Math.max(d.text.split('\n').length + 1, 14), 34), value: d.text, oninput: () => {
-    d.text = area.value; d.edited = true; d.check = null; d.ctl?.abort(); d.saveError = '';
-    paintCheck();
-    clearTimeout(d.typing); d.typing = setTimeout(() => d === dr && checkDraft(d), 700);
-  } });
+  const area = editor(d, paintCheck, () => d === dr && checkDraft(d));
   box.replaceChildren(title, h('p', { class: 'muted' }, 'Brouillon rédigé par ' + ai + ', à relire et à corriger. Rien n’est enregistré pour l’instant.'), ...from, h('h3', {}, 'Règle'), area, h('div', { id: 'check', role: 'status' }));
   paintCheck();
+}
+const warn = t => h('div', { class: 'warn' }, t);
+// Ce que le serveur pense d'une règle ; line : elle part d'une ligne, qu'elle doit détecter.
+function checkResult(c, host, line) {
+  if (!c) return { out: [h('p', { class: 'muted' }, 'Contrôle en cours…')] };
+  if (c.failed) return { out: [warn('Le contrôle a échoué : ' + c.failed)] };
+  if (c.error) return { out: [warn('Règle invalide : ' + c.error)] };
+  if (c.support === 'none') return { valid: true, out: [warn('Règle valide, mais non applicable ici : ' + c.reason + '.')] };
+  const l = c.procs || c.conns || c.files || [], conn = !!c.conns, period = 'sur ' + hostName(host) + ', du ' + stamp(c.from) + ' au ' + stamp(c.to);
+  const found = c.others < 0 ? 'Trop de données pour compter ses ' + (line ? 'autres ' : '') + 'résultats : choisissez une période plus courte.'
+    : c.others ? ['Elle détecte ' + (line ? 'aussi ' : ''), h('b', {}, line ? plural(c.others, 'autre événement', 'autres événements') : plural(c.others, 'événement')), ' ' + period + (c.others > l.length ? ', dont :' : ' :')]
+      : 'Aucun ' + (line ? 'autre ' : '') + 'événement détecté ' + period + '.';
+  return { valid: true, out: [!line ? h('p', {}, '✓ Règle valide.') : c.match ? h('p', {}, '✓ Règle valide, qui détecte la ligne de départ.') : warn('Règle valide, mais elle ne détecte pas la ligne de départ.'),
+    c.missing?.length > 0 && warn('Champs non collectés : ' + c.missing.join(', ') + '. La règle peut manquer des cas.'),
+    host > 0 && h('p', {}, found),
+    l.length > 0 && h('ul', { class: 'mono' }, l.map(x => h('li', {}, c.files ? OPS[x.op][0].toLowerCase() + ' ' + x.path + ' ' + x.comm : conn ? (x.in ? '← ' : '→ ') + ap(x.raddr, x.rport) + ' ' + x.comm : cutText(x.cmd || x.comm, 200))))].filter(Boolean) };
 }
 function paintCheck() {
   const box = $('#check'), d = dr;
   if (!box || !draftShown() || d.state !== 'ready') return;
-  const c = d.check, bad = t => h('div', { class: 'warn' }, t);
-  let out;
-  if (!c) out = h('p', { class: 'muted' }, 'Contrôle en cours…');
-  else if (c.failed) out = bad('Le contrôle a échoué : ' + c.failed);
-  else if (c.error) out = bad('Règle invalide : ' + c.error);
-  else if (c.support === 'none') out = bad('Règle valide, mais non applicable ici : ' + c.reason + '.');
-  else {
-    const l = c.procs || c.conns || c.files || [], conn = !!c.conns, period = 'sur ' + hostName(d.origin.host) + ', du ' + stamp(c.from) + ' au ' + stamp(c.to);
-    out = [c.match ? h('p', {}, '✓ Règle valide, qui détecte la ligne de départ.') : bad('Règle valide, mais elle ne détecte pas la ligne de départ.'),
-      c.missing?.length > 0 && bad('Champs non collectés : ' + c.missing.join(', ') + '. La règle peut manquer des cas.'),
-      h('p', {}, c.others < 0 ? 'Trop de données pour compter ses autres résultats : choisissez une période plus courte.' : c.others ? ['Elle détecte aussi ', h('b', {}, plural(c.others, 'autre événement', 'autres événements')), ' ' + period + (c.others > l.length ? ', dont :' : ' :')] : 'Aucun autre événement détecté ' + period + '.'),
-      l.length > 0 && h('ul', { class: 'mono' }, l.map(x => h('li', {}, c.files ? OPS[x.op][0].toLowerCase() + ' ' + x.path + ' ' + x.comm : conn ? (x.in ? '← ' : '→ ') + ap(x.raddr, x.rport) + ' ' + x.comm : cutText(x.cmd || x.comm, 200))))];
-  }
-  const ok = c && !c.failed && !c.error, sure = ok && c.match && c.support !== 'none';
-  box.replaceChildren(...[out].flat().filter(Boolean), ...(d.saveError ? [bad('Pas enregistrée : ' + d.saveError)] : []),
-    h('div', { class: 'act' }, h('button', { class: sure && 'primary', disabled: !ok || d.saving, onclick: () => saveDraft(d) }, ok && !sure ? 'Enregistrer quand même' : 'Enregistrer la règle'), ' ',
+  const c = d.check, { out, valid } = checkResult(c, d.origin.host, true), sure = valid && c.match && c.support !== 'none';
+  box.replaceChildren(...out, ...(d.saveError ? [warn('Pas enregistrée : ' + d.saveError)] : []),
+    h('div', { class: 'act' }, h('button', { class: sure && 'primary', disabled: !valid || d.saving, onclick: () => saveDraft(d) }, valid && !sure ? 'Enregistrer quand même' : 'Enregistrer la règle'), ' ',
       h('button', { onclick: () => download(draftTitle(d.text), d.text) }, 'Télécharger (.yml)'), ' ',
       h('button', { disabled: d.saving, onclick: () => (!d.edited || confirm('Remplacer le brouillon et vos corrections ?')) && startDraft(d) }, 'Générer à nouveau')));
 }
@@ -724,7 +734,7 @@ async function sigmaDo(what, f) {
 const usable = r => r.support !== 'none';
 function shownRules() {
   const words = (st.q || '').toLowerCase().split(/\s+/).filter(Boolean), min = LEVELS.findIndex(l => l[0] === st.level);
-  return sg.rules.filter(r => levelRank(r) >= min && (st.kind !== 'made' || r.made) && words.every(w => [r.title, r.description, r.uid, ...(r.tags || [])].join(' ').toLowerCase().includes(w)));
+  return sg.rules.filter(r => levelRank(r) >= min && (st.kind !== 'made' || r.made || r.edited) && words.every(w => [r.title, r.description, r.uid, ...(r.tags || [])].join(' ').toLowerCase().includes(w)));
 }
 function runRules(rules) {
   const host = +$('#sigma-host').value, [from, to] = win().map(Math.round);
@@ -761,8 +771,9 @@ async function sigmaView(from, to, signal) {
       tab ? runResult() : ruleList(shown, runnable)));
 }
 function importReport(r) {
-  const parts = [r.added && plural(r.added, 'ajoutée'), r.updated && plural(r.updated, 'mise à jour', 'mises à jour'), r.unchanged && plural(r.unchanged, 'déjà présente'), r.failed && plural(r.failed, 'refusée')].filter(Boolean);
+  const parts = [r.added && plural(r.added, 'ajoutée'), r.updated && plural(r.updated, 'mise à jour', 'mises à jour'), r.unchanged && plural(r.unchanged, 'déjà présente'), r.kept && plural(r.kept, 'conservée'), r.failed && plural(r.failed, 'refusée')].filter(Boolean);
   return h('div', { class: 'warn', role: 'status' }, h('div', {}, 'Import terminé : ' + (parts.join(', ') || 'aucune règle pour Linux') + '.'),
+    r.kept > 0 && h('div', {}, plural(r.kept, 'règle modifiée ici n’a pas été remplacée', 'règles modifiées ici n’ont pas été remplacées') + ' : pour reprendre la version du fichier, supprimez la règle puis importez-la à nouveau.'),
     r.unusable > 0 && h('div', {}, plural(r.unusable, 'règle importée ne peut', 'règles importées ne peuvent') + ' pas s’appliquer aux données collectées ; la colonne État dit pourquoi.'),
     r.other > 0 && h('div', {}, plural(r.other, 'règle laissée', 'règles laissées') + ' de côté : écrites pour un autre système que Linux.'),
     r.errors.length > 0 && h('details', {}, h('summary', {}, r.errors.length < r.failed ? 'Les ' + r.errors.length + ' premiers refus' : 'Refus'), r.errors.map(e => h('div', {}, h('span', { class: 'mono' }, e.file), ' : ' + e.error))));
@@ -777,11 +788,11 @@ function ruleList(shown, runnable) {
   return h('div', {}, h('div', { class: 'filters' },
     h('input', { type: 'search', 'data-keep': 'q', placeholder: hint, 'aria-label': hint, value: st.q || '', oninput: e => { clearTimeout(typing); const v = e.target.value; typing = setTimeout(() => go({ q: v }, true), 300); } }),
     h('select', { 'aria-label': 'Gravité', 'data-keep': 'level', onchange: e => go({ level: e.target.value }) }, [['', 'Toutes les gravités'], ['low', 'Faible et plus'], ['medium', 'Moyenne et plus'], ['high', 'Élevée et plus'], ['critical', 'Critique']].map(([k, n]) => h('option', { value: k, selected: k === (st.level || '') }, n))),
-    (st.kind === 'made' || sg.rules.some(r => r.made)) && h('select', { 'aria-label': 'Origine', 'data-keep': 'made', onchange: e => go({ kind: e.target.value }) }, [['', 'Toutes origines'], ['made', 'Créées ici']].map(([k, n]) => h('option', { value: k, selected: k === (st.kind || '') }, n))),
+    (st.kind === 'made' || sg.rules.some(r => r.made || r.edited)) && h('select', { 'aria-label': 'Origine', 'data-keep': 'made', onchange: e => go({ kind: e.target.value }) }, [['', 'Toutes origines'], ['made', 'Créées ou modifiées ici']].map(([k, n]) => h('option', { value: k, selected: k === (st.kind || '') }, n))),
     h('span', { class: 'muted' }, plural(shown.length, 'règle') + ', ' + plural(runnable.length, 'applicable')),
     h('button', { class: 'end', disabled: !!sg.busy || !shown.length, onclick: () => confirm('Supprimer ' + plural(shown.length, 'règle') + ' du serveur ?') && deleteRules(shown) }, 'Supprimer ces règles')),
     shown.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Gravité', 'Règle', 'Source', 'État', ''].map(c => h('th', {}, c)))),
-      h('tbody', {}, shown.map(r => h('tr', open(r), h('td', {}, badge(r)), h('td', { class: 'rule' }, r.title, r.made && [' ', h('span', { class: 'level', title: 'Créée ici avec ' + r.made }, 'Créée ici')], h('div', { class: 'muted' }, r.description)), h('td', { class: 'nw' }, r.source), h('td', { class: 'state' }, support(r)),
+      h('tbody', {}, shown.map(r => h('tr', open(r), h('td', {}, badge(r)), h('td', { class: 'rule' }, r.title, r.made && [' ', h('span', { class: 'level', title: 'Créée ici avec ' + r.made }, 'Créée ici')], r.edited && [' ', h('span', { class: 'level' }, 'Modifiée')], h('div', { class: 'muted' }, r.description)), h('td', { class: 'nw' }, r.source), h('td', { class: 'state' }, support(r)),
         h('td', {}, usable(r) && h('button', { disabled: !!sg.busy, 'aria-label': 'Exécuter ' + r.title, onclick: e => { e.stopPropagation(); runRules([r]); } }, 'Exécuter'))))))) : h('div', { class: 'empty' }, 'Aucune règle ne correspond à ce filtre.'));
 }
 function runResult() {
@@ -801,17 +812,57 @@ function runResult() {
         : t.files ? h('table', {}, h('tr', {}, fileCols(false, true).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), t.files.map(fileRow(false, true)))
         : h('table', {}, h('tr', {}, connCols(false).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), t.conns.map(connRow(false)))))));
 }
+// ---- modification d'une règle du serveur ----
+// Comme un brouillon, le texte en cours survit à la fermeture du panneau.
+let ed = null;
+function editRule(r, source) {
+  if (ed?.edited && ed.id !== r.id && !confirm('Abandonner les modifications de « ' + ed.title + ' » ?')) return;
+  ed = { id: r.id, title: r.title, imported: !r.made, text: source };
+  editDrawer();
+}
+function editDrawer() {
+  const d = ed, id = 'edit' + d.id, host = +$('#sigma-host')?.value || 0, when = [st.from, st.to, st.r].join();
+  if ($('.drawer')?.dataset.id !== id) {
+    showDrawer(id, 'Modifier la règle', () => go({ rule: '' }), h('div', { class: 'edit' }, h('h2', {}, 'Modifier la règle'),
+      d.imported && h('p', { class: 'muted' }, 'Règle importée : une fois modifiée ici, un nouvel import ne la remplacera plus.'),
+      editor(d, paintEdit, () => d === ed && check(d, { host: d.host }, paintEdit)), h('div', { id: 'edit-check', role: 'status' })));
+  } else if (d.check && d.host === host && d.when === when) return;
+  d.host = host; d.when = when;
+  check(d, { host }, paintEdit);
+}
+function stopEdit() {
+  ed.ctl?.abort(); clearTimeout(ed.typing);
+  ed = null;
+  render();
+}
+async function saveEdit(d) {
+  d.saving = true; d.saveError = '';
+  paintEdit();
+  try {
+    await send('sigma/save', { rule: d.id, source: d.text });
+    if (d === ed) stopEdit();
+  } catch (e) { d.saving = false; if (e.name !== 'AbortError') d.saveError = e.message; paintEdit(); }
+}
+function paintEdit() {
+  const box = $('#edit-check'), d = ed;
+  if (!box || !d || $('.drawer').dataset.id !== 'edit' + d.id) return;
+  const { out, valid } = checkResult(d.check, d.host, false);
+  box.replaceChildren(...out, ...(d.saveError ? [warn('Pas enregistrée : ' + d.saveError)] : []),
+    h('div', { class: 'act' }, h('button', { class: 'primary', disabled: !valid || !d.edited || d.saving, onclick: () => saveEdit(d) }, 'Enregistrer les modifications'), ' ',
+      h('button', { disabled: d.saving, onclick: () => (!d.edited || confirm('Abandonner vos modifications ?')) && stopEdit() }, 'Annuler')));
+}
 async function ruleDrawer(signal) {
   const close = () => go({ rule: '' }), r = sg.rules.find(x => x.id === +st.rule);
+  if (r && ed?.id === r.id) return editDrawer();
   let body = [h('p', { class: 'muted' }, 'Cette règle n’est plus sur le serveur.')];
   if (r) {
     const { source } = await api('sigma/source', { id: r.id }, signal);
     const list = (n, l, f = x => x) => l?.length > 0 && [n, l.map(x => h('div', {}, f(x)))];
     const url = x => /^https?:\/\//.test(x) ? h('a', { href: x, target: '_blank', rel: 'noopener noreferrer' }, x) : x;
     body = [h('h2', {}, r.title), h('p', {}, badge(r)), h('p', {}, r.description),
-      h('dl', {}, [['État', support(r)], ['Source', r.source], ['Auteur', r.author], ['Licence', r.license], ['Maturité', r.status], list('Étiquettes', r.tags), list('Fausses alertes', r.falsePositives), list('Références', r.references, url), r.made ? ['Créée ici', 'le ' + stamp(r.imported) + ', avec ' + r.made] : ['Importée', stamp(r.imported)]]
+      h('dl', {}, [['État', support(r)], ['Source', r.source], ['Auteur', r.author], ['Licence', r.license], ['Maturité', r.status], list('Étiquettes', r.tags), list('Fausses alertes', r.falsePositives), list('Références', r.references, url), r.made ? ['Créée ici', 'le ' + stamp(r.imported) + ', avec ' + r.made] : ['Importée', stamp(r.imported)], r.edited && ['Modifiée ici', 'le ' + stamp(+r.edited)]]
         .filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-      h('div', { class: 'act' }, usable(r) && h('button', { class: 'primary', disabled: !!sg.busy, onclick: () => runRules([r]) }, 'Exécuter cette règle'), ' ', h('button', { onclick: () => download(r.title, source) }, 'Télécharger (.yml)'), ' ', h('button', { disabled: !!sg.busy, onclick: () => deleteRules([r]) }, 'Supprimer')),
+      h('div', { class: 'act' }, usable(r) && h('button', { class: 'primary', disabled: !!sg.busy, onclick: () => runRules([r]) }, 'Exécuter cette règle'), ' ', h('button', { onclick: () => editRule(r, source) }, 'Modifier'), ' ', h('button', { onclick: () => download(r.title, source) }, 'Télécharger (.yml)'), ' ', h('button', { disabled: !!sg.busy, onclick: () => deleteRules([r]) }, 'Supprimer')),
       h('pre', { class: 'mono' }, source)];
   }
   showDrawer(st.rule, 'Détail de la règle', close, body);

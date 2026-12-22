@@ -73,6 +73,8 @@ type Rule struct {
 	cond node
 }
 
+const titleUID = "titre-"
+
 // ErrOther marque une règle correcte qui vise un autre système que Linux.
 var ErrOther = errors.New("règle pour un autre système")
 
@@ -159,7 +161,7 @@ func Parse(src []byte) (*Rule, error) {
 		Author: f.Author, License: f.License, References: f.References, Tags: f.Tags, FalsePositives: f.FalsePositives}
 	if r.UID == "" {
 		h := sha256.Sum256([]byte(f.Title + "\x00" + ls.Product + "\x00" + ls.Category + "\x00" + ls.Service))
-		r.UID = "titre-" + hex.EncodeToString(h[:8])
+		r.UID = titleUID + hex.EncodeToString(h[:8])
 	}
 	var from []string
 	for _, x := range []string{ls.Product, ls.Category, ls.Service} {
@@ -232,6 +234,9 @@ func logName(category, service string) string {
 	}
 	return "les journaux du système"
 }
+
+// HasID dit si la règle porte son propre identifiant, ou si UID vient du titre.
+func (r *Rule) HasID() bool { return !strings.HasPrefix(r.UID, titleUID) }
 
 // Match dit si la règle reconnaît l'événement, qui doit être de sa source.
 func (r *Rule) Match(e *Event) bool { return r.cond != nil && r.cond.eval(e) == yes }

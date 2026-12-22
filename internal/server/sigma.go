@@ -25,7 +25,8 @@ import (
 type SigmaRule struct {
 	ID       int64  `json:"id"`
 	Imported int64  `json:"imported"`
-	Made     string `json:"made,omitempty"` // créée ici, avec ce modèle ; vide : importée
+	Made     string `json:"made,omitempty"`   // créée ici, avec ce modèle ; vide : importée
+	Edited   string `json:"edited,omitempty"` // date de la dernière modification ici, en ms ; vide : aucune
 	*sigma.Rule
 }
 
@@ -42,7 +43,7 @@ func (s *Store) SigmaRules(ctx context.Context) ([]SigmaRule, error) {
 	if c.list != nil {
 		return c.list, nil
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT id, src, imported, made FROM sigma_rules`)
+	rows, err := s.r.QueryContext(ctx, `SELECT id, src, imported, made, edited FROM sigma_rules`)
 	if err != nil {
 		return nil, err
 	}
@@ -51,7 +52,7 @@ func (s *Store) SigmaRules(ctx context.Context) ([]SigmaRule, error) {
 	for rows.Next() {
 		var r SigmaRule
 		var src []byte
-		if err := rows.Scan(&r.ID, &src, &r.Imported, &r.Made); err != nil {
+		if err := rows.Scan(&r.ID, &src, &r.Imported, &r.Made, &r.Edited); err != nil {
 			return nil, err
 		}
 		if r.Rule, err = sigma.Parse(src); err != nil { // acceptée par une autre version
@@ -86,6 +87,7 @@ type ImportReport struct {
 	Added     int           `json:"added"`
 	Updated   int           `json:"updated"`
 	Unchanged int           `json:"unchanged"`
+	Kept      int           `json:"kept"`     // modifiées ici, laissées telles quelles
 	Unusable  int           `json:"unusable"` // importées, mais pas applicables aux données collectées
 	Other     int           `json:"other"`    // pour un autre système, laissées de côté
 	Failed    int           `json:"failed"`
@@ -104,7 +106,8 @@ type ruleFile struct {
 }
 
 // ImportSigma ajoute les règles de ces fichiers. Une règle déjà connue, au
-// même identifiant, est remplacée.
+// même identifiant, est remplacée, sauf si elle a été importée puis modifiée
+// ici : mettre à jour les règles d'un éditeur ne doit pas défaire ce travail.
 func (s *Store) ImportSigma(files []ruleFile, rep *ImportReport) error {
 	type item struct{ uid, src string }
 	var items []item
@@ -141,8 +144,8 @@ func (s *Store) ImportSigma(files []ruleFile, rep *ImportReport) error {
 	}
 	defer tx.Rollback()
 	for _, it := range items {
-		var old string
-		err := tx.QueryRow(`SELECT src FROM sigma_rules WHERE uid=?`, it.uid).Scan(&old)
+		var old, made, edited string
+		err := tx.QueryRow(`SELECT src, made, edited FROM sigma_rules WHERE uid=?`, it.uid).Scan(&old, &made, &edited)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			rep.Added++
@@ -151,10 +154,13 @@ func (s *Store) ImportSigma(files []ruleFile, rep *ImportReport) error {
 		case old == it.src:
 			rep.Unchanged++
 			continue
+		case made == "" && edited != "":
+			rep.Kept++
+			continue
 		default:
 			rep.Updated++
 		}
-		if _, err := tx.Exec(`INSERT INTO sigma_rules(uid, src, imported) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET src=excluded.src, imported=excluded.imported`,
+		if _, err := tx.Exec(`INSERT INTO sigma_rules(uid, src, imported) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET src=excluded.src, imported=excluded.imported, edited=''`,
 			it.uid, it.src, time.Now().UnixMilli()); err != nil {
 			return err
 		}

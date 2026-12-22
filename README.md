@@ -218,9 +218,10 @@ Le serveur cherche le nom DNS (recherche inverse) de chaque adresse qui n'est pa
 
 [Sigma](https://sigmahq.io) est un format de règles de détection partagé par la communauté. La page « Règles Sigma » de l'interface importe des règles sur le serveur, puis les exécute sur la machine et la période de votre choix.
 
-1. **Importer** : des fichiers `.yml`, ou une archive `.zip` qui en contient, par exemple celles que [SigmaHQ publie](https://github.com/SigmaHQ/sigma/releases/latest). Les règles écrites pour un autre système que Linux sont laissées de côté. Réimporter une règle la met à jour.
+1. **Importer** : des fichiers `.yml`, ou une archive `.zip` qui en contient, par exemple celles que [SigmaHQ publie](https://github.com/SigmaHQ/sigma/releases/latest). Les règles écrites pour un autre système que Linux sont laissées de côté. Réimporter une règle la met à jour, sauf si vous l'avez modifiée dans l'interface : votre version est alors gardée. Pour reprendre celle du fichier, supprimez la règle puis importez-la.
 2. **Exécuter** : toutes les règles applicables, celles que garde le filtre, ou une seule. Rien n'est lancé sur la machine : les règles examinent ce que le serveur a déjà reçu d'elle.
 3. **Lire** : les règles qui ont trouvé quelque chose, les plus graves d'abord, avec les événements en cause.
+4. **Modifier** : ouvrez une règle, importée ou créée ici, et cliquez « Modifier ». Pendant que vous écrivez, le serveur vérifie qu'elle est valide et compte ce qu'elle trouve sur la machine et la période choisies. Toute règle se télécharge aussi en `.yml`.
 
 | Source de la règle | Examinée sur |
 |---|---|
@@ -258,7 +259,7 @@ BN_AI_MODEL=qwen
 
 1. Ouvrez le détail d'un processus et cliquez « Générer une règle Sigma », ou « Générer » devant l'une de ses connexions.
 2. Relisez le brouillon et corrigez-le. À chaque changement, le serveur vérifie que la règle est valide et qu'elle détecte la ligne de départ, puis compte ce qu'elle trouve d'autre sur la machine, pendant la période affichée.
-3. « Enregistrer la règle » l'ajoute à la page « Règles Sigma », marquée « Créée ici ». Toute règle peut être téléchargée en `.yml`.
+3. « Enregistrer la règle » l'ajoute à la page « Règles Sigma », marquée « Créée ici ». Vous pourrez encore la modifier.
 
 À savoir :
 
