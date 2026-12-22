@@ -26,7 +26,15 @@ Les mots de passe et jetons reconnaissables dans les lignes de commande (`--pass
 
 ## Installation
 
-Il faut Go 1.27.5 ou plus pour compiler. Les deux programmes sont statiques et se copient tels quels.
+Il faut Go, `git` et `make` pour compiler, rien d'autre. Sur Ubuntu 26.04 :
+
+```sh
+sudo apt install golang-go git make
+```
+
+Le projet se compile avec Go 1.27.5. Si votre version est plus ancienne (1.21 au minimum), la commande `go` télécharge d'elle-même la bonne à la première compilation, dans votre dossier personnel ; il faut donc un accès à Internet.
+
+Les deux programmes sont statiques et se copient tels quels : une seule machine a besoin de Go.
 
 ```sh
 make            # bin/bn-server et bin/bn-agent, pour x86-64
