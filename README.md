@@ -1,6 +1,6 @@
 # Boîte noire
 
-Boîte noire enregistre l'activité de machines Linux avec eBPF (processus, commandes, connexions réseau), la réunit sur un serveur et la montre dans une interface web : quelle machine parle à quelle machine, puis, pour une machine et une période, tout ce qui a été collecté.
+Boîte noire enregistre l'activité de machines Linux avec eBPF (processus, commandes, connexions réseau, accès aux fichiers), la réunit sur un serveur et la montre dans une interface web : quelle machine parle à quelle machine, puis, pour une machine et une période, tout ce qui a été collecté.
 
 L'idée vient de [clifr](https://github.com/jlruedab/clifr), qui garde ses données sur chaque machine. Boîte noire est un programme distinct, écrit sans reprendre son code.
 
@@ -15,6 +15,7 @@ machine C ─ bn-agent ─┘
 - [Voir qui parle à qui](#la-carte) sur une carte de vos machines et des adresses extérieures.
 - [Zoomer sur une machine](#zoomer-sur-une-machine) et une période, jusqu'à la seconde.
 - [Remonter l'histoire d'un processus](#le-détail-dun-processus) : qui l'a lancé, ce qu'il a lancé, à qui il a parlé.
+- [Savoir qui a touché à un fichier](#les-accès-aux-fichiers) : créé, modifié, renommé, supprimé, ou lu s'il est sensible.
 - [Chercher sur toutes les machines](#la-recherche) une commande, un utilisateur, une adresse ou un nom.
 - [Mettre un nom sur les adresses extérieures](#les-noms-dns) grâce au DNS.
 - [Repérer les comportements suspects](#la-détection-avec-sigma) avec des règles Sigma.
@@ -44,11 +45,17 @@ Les graphiques montrent la charge, les programmes lancés et les connexions ouve
 
 Un clic sur une ligne ouvre le processus : sa commande complète, son utilisateur et celui qui a ouvert la session, même à travers `sudo`, son résultat, toute la chaîne de ses parents, ses enfants et ses connexions. « Voir la machine à ce moment » montre ce qui se passait autour.
 
+### Les accès aux fichiers
+
+![L'onglet Fichiers d'une machine, et le détail d'un programme malveillant avec les fichiers qu'il a touchés](docs/captures/fichiers.png)
+
+L'onglet « Fichiers » liste ce qui a été créé, modifié, renommé ou supprimé, et les lectures de fichiers sensibles comme `/etc/shadow` ou les clés SSH, avec le programme et l'utilisateur. Le détail d'un processus montre les fichiers qu'il a touchés. Voir [ce qui est gardé et comment le régler](#accès-aux-fichiers).
+
 ### La recherche
 
 ![La recherche d'un mot dans les commandes de toutes les machines](docs/captures/recherche.png)
 
-La page « Recherche » interroge toutes les machines à la fois, dans les processus et les commandes ou dans les connexions.
+La page « Recherche » interroge toutes les machines à la fois, dans les processus et les commandes, dans les connexions ou dans les fichiers.
 
 ### Les noms DNS
 
@@ -73,10 +80,11 @@ Depuis le détail d'un processus ou de l'une de ses connexions, un bouton demand
 | Processus | chaque lancement et chaque fin, même de quelques millisecondes : commande complète, utilisateur, utilisateur de la session d'origine (à travers `sudo`), parent, service systemd ou conteneur, code de retour, signal, mémoire épuisée |
 | Connexions TCP | les deux sens, avec le programme, la durée, les octets, et les échecs (refusée, délai dépassé) |
 | Échanges UDP | par couple d'adresses et de ports, avec le programme et les octets |
+| Fichiers | créations, ouvertures en écriture, renommages, suppressions, et lectures de fichiers sensibles : chemin, programme, utilisateur ([détails et réglages](#accès-aux-fichiers)) |
 | Ports en écoute | relevés chaque minute |
 | Charge | CPU et mémoire de la machine, toutes les 10 secondes |
 
-Les fichiers ouverts et le contenu des échanges ne sont pas collectés.
+Ni le contenu des fichiers ni celui des échanges n'est collecté, et les lectures de fichiers ordinaires ne le sont pas par défaut.
 
 Les mots de passe et jetons reconnaissables dans les lignes de commande (`--password=…`, `TOKEN=…`, `mysql -p…`, `https://nom:secret@…`) sont remplacés par `***` sur la machine, avant l'envoi. Ce filtre reconnaît les formes courantes, pas toutes : traitez la base comme une donnée sensible.
 
@@ -146,9 +154,9 @@ sudo systemctl enable --now bn-agent
 
 `bn-server agent token NOM` remplace un jeton, `bn-server agent remove NOM` efface une machine et ses données.
 
-### Mettre à jour le serveur
+### Mettre à jour
 
-Dans le dossier du dépôt :
+Dans le dossier du dépôt, le serveur d'abord :
 
 ```sh
 git pull && make
@@ -156,7 +164,45 @@ sudo install bin/bn-server /usr/local/bin/
 sudo systemctl restart bn-server
 ```
 
-Les données et les réglages sont gardés. Pendant le redémarrage, les agents mettent leurs lots en réserve.
+Puis l'agent, sur chaque machine (copiez-y `bin/bn-agent` si elle n'a pas le dépôt) :
+
+```sh
+sudo install bin/bn-agent /usr/local/bin/
+sudo systemctl restart bn-agent
+```
+
+Les données et les réglages sont gardés. Pendant le redémarrage du serveur, les agents mettent leurs lots en réserve. Un ancien agent continue de fonctionner avec un nouveau serveur, sans ce qu'il ne sait pas encore collecter.
+
+## Accès aux fichiers
+
+Une machine ouvre des milliers de fichiers par minute, surtout des bibliothèques. L'agent trie donc dans le noyau et ne garde que :
+
+- **les modifications** : fichier créé, ouvert en écriture, renommé ou supprimé, lien créé, réglage du noyau écrit dans `/proc/sys` ;
+- **les lectures de fichiers sensibles** : `/etc/shadow` et ses voisins, `sudoers`, clés d'hôte et clés personnelles SSH, `authorized_keys`, `/etc/ssl/private`, identifiants AWS, Kubernetes, Git et `.netrc`, configuration de Boîte noire.
+
+Chaque ligne donne le chemin, le programme et l'utilisateur, jamais le contenu. Pour changer ce qui est gardé, ajoutez à `/etc/boitenoire/agent.conf`, puis redémarrez `bn-agent` :
+
+```sh
+# 0 : aucun accès ; 1 : le tri ci-dessus (par défaut) ; all : toutes les lectures aussi
+BN_FILES=1
+# lectures à suivre en plus ; sans le « + », cette liste remplace celle d'origine
+BN_FILES_READ=+/srv/secrets/*:/home/*/.config/gh/hosts.yml
+# à ne pas garder ; un « / » final prend tout le dossier, sous-dossiers compris
+BN_FILES_IGNORE=/home/*/.cache/:/srv/build/
+```
+
+`*` remplace tout ou partie d'un nom, sans franchir les `/`. Dans `BN_FILES_READ`, le nom du fichier ou celui de son dossier doit être écrit sans `*`. La liste d'origine est dans [`internal/agent/files.go`](internal/agent/files.go).
+
+À savoir :
+
+- **« Écrit » veut dire ouvert en écriture.** Un fichier déjà ouvert avant l'agent, ou gardé ouvert des heures, n'apparaît pas à chaque écriture.
+- **Les répétitions sont réunies** : un programme qui rouvre le même fichier fait une ligne par tranche de 5 minutes, avec le nombre de fois.
+- **Les rafales sont regroupées** : dans une tranche, au-delà de 100 fichiers dans un dossier ou de 1 000 pour un même processus, les suivants sont comptés par dossier, sans leur nom. `/etc` et les fichiers sensibles sont toujours nommés.
+- **Un accès refusé n'est pas signalé** : seul ce qui a réussi l'est.
+- Les changements de droits ou de propriétaire et les créations de dossiers ne sont pas collectés.
+- Dans un conteneur, le chemin est celui que voit le conteneur.
+- Ce que systemd et udev réécrivent sans cesse pour eux-mêmes dans `/run` est écarté, comme la base de Boîte noire quand c'est `bn-server` qui l'ouvre.
+- Comptez environ 160 octets par ligne dans la base. `BN_FILES=all` peut en produire des dizaines de fois plus.
 
 ## Noms DNS des adresses extérieures
 
@@ -180,9 +226,11 @@ Le serveur cherche le nom DNS (recherche inverse) de chaque adresse qui n'est pa
 |---|---|
 | `process_creation` | les programmes présents pendant la période : `Image`, `CommandLine`, `User`, `ProcessId`, et les mêmes pour le parent |
 | `network_connection` | les connexions présentes pendant la période : `Image`, `User`, `ProcessId`, `Protocol`, `Initiated`, adresses et ports source et destination |
-| `auditd` | les lancements de programmes seulement (`type: EXECVE`, `a0`, `a1`…) |
+| `file_event`, `file_change`, `file_rename`, `file_delete` | les accès aux fichiers de la période : `TargetFilename`, `SourceFilename` (renommage), `Image`, `CommandLine`, `User`, `ProcessId`. `file_event` couvre les créations, les écritures et les renommages |
+| `file_access` | les écritures et les lectures suivies ; toujours « En partie », puisque les lectures ordinaires ne sont pas gardées |
+| `auditd` | les lancements de programmes (`type: EXECVE`, `a0`, `a1`…) et les accès aux fichiers (`type: PATH`, `name`, `nametype`) |
 
-Une règle qui demande autre chose (fichiers, journaux, nom DNS du distant, répertoire courant…) est marquée « Non applicable », avec la raison. Si elle peut aboutir sans le champ qui manque, elle est marquée « En partie ». Sur les 249 règles Linux de SigmaHQ au 22 décembre 2026, 177 s'appliquent, dont 5 en partie.
+Une règle qui demande autre chose (journaux, nom DNS du distant, répertoire courant…) est marquée « Non applicable », avec la raison. Si elle peut aboutir sans le champ qui manque, elle est marquée « En partie ». Sur les 249 règles Linux de SigmaHQ au 22 décembre 2026, 177 s'appliquaient avant la collecte des fichiers, dont 5 en partie ; celles qui portent sur les fichiers s'y ajoutent.
 
 À savoir :
 
@@ -264,7 +312,7 @@ Si l'agent et le serveur sont sur la même machine, chaque partie n'enlève que 
 
 ## Noyaux
 
-L'agent demande Linux 5.8 ou plus avec BTF, ce qui devrait couvrir Debian 11, Ubuntu 22.04, RHEL 9 et leurs successeurs. Il a été essayé sur Ubuntu 24.04 (6.8) et 22.04 (5.15). RHEL 8 (4.18) n'est pas pris en charge.
+L'agent demande Linux 5.8 ou plus avec BTF, ce qui devrait couvrir Debian 11, Ubuntu 22.04, RHEL 9 et leurs successeurs. Il a été essayé sur Ubuntu 26.04 (7.0), 24.04 (6.8) et 22.04 (5.15) ; la collecte des fichiers, sur 7.0 et 5.15. RHEL 8 (4.18) n'est pas pris en charge.
 
 Certains noyaux allégés, comme `linux-kvm` d'Ubuntu, n'ont pas ftrace. L'agent y fonctionne, sans l'UDP ni le programme des connexions entrantes ; l'interface le signale sur la page de la machine.
 
@@ -292,7 +340,7 @@ Certains noyaux allégés, comme `linux-kvm` d'Ubuntu, n'ont pas ftrace. L'agent
 
 ```
 internal/probe    sondes eBPF (probe.bpf.c) et leur chargeur
-internal/agent    suivi des processus et connexions, réserve sur disque, masquage
+internal/agent    suivi des processus, connexions et fichiers, réserve sur disque, masquage
 internal/proto    format des lots
 internal/sigma    lecture et évaluation des règles Sigma
 internal/server   stockage, requêtes, HTTP, interface (web/, sans dépendance ni étape de construction)

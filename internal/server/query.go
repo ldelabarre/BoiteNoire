@@ -26,11 +26,12 @@ type Host struct {
 	Lost      int64    `json:"lost"`
 	Skew      int64    `json:"skew"`
 	Missing   []string `json:"missing"`
+	Files     string   `json:"files"` // off, writes, all ; vide : agent d'avant la collecte des fichiers
 	Addrs     []string `json:"addrs"`
 }
 
 func (s *Store) Hosts(ctx context.Context) ([]Host, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT id,label,name,os,kernel,cpus,mem_kb,boot,agent,first_seen,last_seen,lost,skew,missing,
+	rows, err := s.r.QueryContext(ctx, `SELECT id,label,name,os,kernel,cpus,mem_kb,boot,agent,first_seen,last_seen,lost,skew,missing,files,
 		(SELECT group_concat(addr,' ') FROM addrs WHERE host=hosts.id AND last>=last_seen-180000) FROM hosts ORDER BY label`)
 	if err != nil {
 		return nil, err
@@ -41,7 +42,7 @@ func (s *Store) Hosts(ctx context.Context) ([]Host, error) {
 		var h Host
 		var a sql.NullString
 		var miss string
-		if err := rows.Scan(&h.ID, &h.Label, &h.Name, &h.OS, &h.Kernel, &h.CPUs, &h.MemKB, &h.Boot, &h.Agent, &h.FirstSeen, &h.LastSeen, &h.Lost, &h.Skew, &miss, &a); err != nil {
+		if err := rows.Scan(&h.ID, &h.Label, &h.Name, &h.OS, &h.Kernel, &h.CPUs, &h.MemKB, &h.Boot, &h.Agent, &h.FirstSeen, &h.LastSeen, &h.Lost, &h.Skew, &miss, &h.Files, &a); err != nil {
 			return nil, err
 		}
 		h.Addrs = strings.Fields(a.String)
@@ -259,6 +260,8 @@ type Bucket struct {
 	In    int64    `json:"in"`
 	Out   int64    `json:"out"`
 	Fails int64    `json:"fails"`
+	Mods  int64    `json:"mods"`  // fichiers modifiés
+	Reads int64    `json:"reads"` // fichiers lus, parmi ceux que l'agent suit
 }
 
 func (s *Store) Timeline(ctx context.Context, host, from, to int64, n int64) (step int64, out []Bucket, err error) {
@@ -291,6 +294,8 @@ func (s *Store) Timeline(ctx context.Context, host, from, to int64, n int64) (st
 			o.In += b.In
 			o.Out += b.Out
 			o.Fails += b.Fails
+			o.Mods += b.Mods
+			o.Reads += b.Reads
 		}
 		return rows.Err()
 	}
@@ -300,7 +305,9 @@ func (s *Store) Timeline(ctx context.Context, host, from, to int64, n int64) (st
 		each(`SELECT (start-?1)/?2, sum(exec) FROM procs WHERE host=?3 AND start>=?1 AND start<?4 GROUP BY 1`,
 			func(b *Bucket, r *sql.Rows, i *int64) error { return r.Scan(i, &b.Execs) }),
 		each(`SELECT (start-?1)/?2, sum(dir=1), sum(dir=0 AND failed=0), sum(failed) FROM conns WHERE host=?3 AND start>=?1 AND start<?4 AND existing=0 GROUP BY 1`,
-			func(b *Bucket, r *sql.Rows, i *int64) error { return r.Scan(i, &b.In, &b.Out, &b.Fails) }))
+			func(b *Bucket, r *sql.Rows, i *int64) error { return r.Scan(i, &b.In, &b.Out, &b.Fails) }),
+		each(`SELECT (start-?1)/?2, sum(op<>'read'), sum(op='read') FROM files WHERE host=?3 AND start>=?1 AND start<?4 GROUP BY 1`,
+			func(b *Bucket, r *sql.Rows, i *int64) error { return r.Scan(i, &b.Mods, &b.Reads) }))
 	return step, out, err
 }
 
@@ -414,12 +421,52 @@ func (s *Store) conns(ctx context.Context, res *resolver, q string, args ...any)
 	return out, s.nameConns(ctx, out)
 }
 
+// File réunit les accès de même nature d'un processus à un fichier, sur
+// quelques minutes au plus ; voir proto.File.
+type File struct {
+	Host  int64  `json:"host"`
+	ID    int64  `json:"id"`
+	Proc  int64  `json:"proc"`
+	PID   int64  `json:"pid"`
+	User  string `json:"user"`
+	Comm  string `json:"comm"`
+	Op    string `json:"op"`
+	Path  string `json:"path"`
+	Old   string `json:"old"`
+	Start int64  `json:"start"`
+	End   int64  `json:"end"`
+	Count int64  `json:"count"`
+}
+
+const fileCols = `host,id,proc,pid,user,comm,op,path,old,start,stop,count`
+
+func (f *File) dest() []any {
+	return []any{&f.Host, &f.ID, &f.Proc, &f.PID, &f.User, &f.Comm, &f.Op, &f.Path, &f.Old, &f.Start, &f.End, &f.Count}
+}
+
+func (s *Store) files(ctx context.Context, q string, args ...any) ([]File, error) {
+	rows, err := s.r.QueryContext(ctx, `SELECT `+fileCols+` FROM files `+q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []File{}
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(f.dest()...); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // Filter choisit les lignes d'une liste ; les champs vides n'excluent rien.
 type Filter struct {
 	Host     int64 // 0 : toutes les machines
 	From, To int64
 	Q        string
-	Kind     string // procs : exec, failed ; conns : in, out, failed
+	Kind     string // procs : exec, failed ; conns : in, out, failed ; files : mods ou une opération
 	Peer     int64
 	PeerIP   string
 	Limit    int
@@ -438,6 +485,18 @@ func (f *Filter) where() (string, []any) {
 		a = append(a, open, f.From-60000)
 	}
 	return w, a
+}
+
+// fileSpan majore la durée d'une ligne de files : l'index sur start suffit alors
+// à trouver celles qui touchent une période.
+const fileSpan = 10 * 60 * 1000
+
+func (f *Filter) whereFiles() (string, []any) {
+	w, a := `WHERE start<=? AND start>=? AND stop>=?`, []any{f.To, f.From - fileSpan, f.From}
+	if f.Host != 0 {
+		return w + ` AND host=?`, append(a, f.Host)
+	}
+	return w + ` AND host IN (SELECT id FROM hosts)`, a
 }
 
 // like cherche chaque mot dans l'une des colonnes.
@@ -475,6 +534,24 @@ func (s *Store) Procs(ctx context.Context, f Filter) (n int64, out []Proc, err e
 		return
 	}
 	out, err = s.procs(ctx, w+` ORDER BY start DESC, id LIMIT ? OFFSET ?`, append(a, f.Limit, f.Offset)...)
+	return
+}
+
+func (s *Store) Files(ctx context.Context, f Filter) (n int64, out []File, err error) {
+	w, a := f.whereFiles()
+	lw, la := like(f.Q, "path", "old", "comm", "user", "pid")
+	w, a = w+lw, append(a, la...)
+	switch f.Kind {
+	case "":
+	case "mods":
+		w += ` AND op<>'read'`
+	default:
+		w, a = w+` AND op=?`, append(a, f.Kind)
+	}
+	if n, err = s.count(ctx, "files", w, a); err != nil {
+		return
+	}
+	out, err = s.files(ctx, w+` ORDER BY start DESC, id LIMIT ? OFFSET ?`, append(a, f.Limit, f.Offset)...)
 	return
 }
 
@@ -545,6 +622,7 @@ type ProcDetail struct {
 	Ancestors []Proc `json:"ancestors"` // du plus proche au plus lointain
 	Children  []Proc `json:"children"`
 	Conns     []Conn `json:"conns"`
+	Files     []File `json:"files"`
 }
 
 const detailMax = 200
@@ -577,6 +655,9 @@ func (s *Store) Proc(ctx context.Context, host, id int64) (*ProcDetail, error) {
 	if err != nil {
 		return nil, err
 	}
-	d.Conns, err = s.conns(ctx, res, fmt.Sprintf(`WHERE host=? AND proc=? ORDER BY start DESC LIMIT %d`, detailMax), host, id)
+	if d.Conns, err = s.conns(ctx, res, fmt.Sprintf(`WHERE host=? AND proc=? ORDER BY start DESC LIMIT %d`, detailMax), host, id); err != nil {
+		return nil, err
+	}
+	d.Files, err = s.files(ctx, fmt.Sprintf(`WHERE host=? AND proc=? ORDER BY start DESC LIMIT %d`, detailMax), host, id)
 	return d, err
 }

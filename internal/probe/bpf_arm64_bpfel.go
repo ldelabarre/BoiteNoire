@@ -48,6 +48,41 @@ type bpfConnEvent struct {
 	C    bpfConn
 }
 
+type bpfFileConf struct {
+	_        structs.HostLayout
+	Self     uint32
+	AllReads uint32
+}
+
+type bpfFileEvent struct {
+	_     structs.HostLayout
+	Op    uint32
+	Pid   uint32
+	Ts    uint64
+	Start uint64
+	Uid   uint32
+	Len1  uint16
+	Len2  uint16
+	Cut1  uint8
+	Cut2  uint8
+	Raw2  uint8
+	Pad   uint8
+	Pos   uint32
+	Comm  [16]int8
+	Paths [4096]int8
+}
+
+type bpfFileName struct {
+	_ structs.HostLayout
+	S [64]int8
+}
+
+type bpfFilePending struct {
+	_      structs.HostLayout
+	Mnt    uint64
+	Dentry uint64
+}
+
 type bpfProcEvent struct {
 	_        structs.HostLayout
 	Kind     uint32
@@ -104,27 +139,42 @@ type bpfUdpVal struct {
 //
 // Used for safe lookups in a Collection or CollectionSpec.
 const (
-	bpfMapEvents        = "events"
-	bpfMapLive          = "live"
-	bpfMapLost          = "lost"
-	bpfMapScratch       = "scratch"
-	bpfMapUdp           = "udp"
-	bpfProgOnAccept     = "on_accept"
-	bpfProgOnAcceptOld  = "on_accept_old"
-	bpfProgOnExec       = "on_exec"
-	bpfProgOnExit       = "on_exit"
-	bpfProgOnFork       = "on_fork"
-	bpfProgOnOom        = "on_oom"
-	bpfProgOnState      = "on_state"
-	bpfProgOnUdp6Send   = "on_udp6_send"
-	bpfProgOnUdpRecv    = "on_udp_recv"
-	bpfProgOnUdpSend    = "on_udp_send"
-	bpfProgReadBytes    = "read_bytes"
-	bpfProgReadExisting = "read_existing"
-	bpfVarUnused1       = "unused1"
-	bpfVarUnused2       = "unused2"
-	bpfVarUnused3       = "unused3"
-	bpfVarUnused4       = "unused4"
+	bpfMapEvents         = "events"
+	bpfMapFileConfig     = "file_config"
+	bpfMapFileEvents     = "file_events"
+	bpfMapFileNames      = "file_names"
+	bpfMapFileScratch    = "file_scratch"
+	bpfMapFileWait       = "file_wait"
+	bpfMapLive           = "live"
+	bpfMapLost           = "lost"
+	bpfMapScratch        = "scratch"
+	bpfMapUdp            = "udp"
+	bpfProgOnAccept      = "on_accept"
+	bpfProgOnAcceptOld   = "on_accept_old"
+	bpfProgOnExec        = "on_exec"
+	bpfProgOnExit        = "on_exit"
+	bpfProgOnFileOpen    = "on_file_open"
+	bpfProgOnFork        = "on_fork"
+	bpfProgOnLink        = "on_link"
+	bpfProgOnOom         = "on_oom"
+	bpfProgOnPathLink    = "on_path_link"
+	bpfProgOnPathRename  = "on_path_rename"
+	bpfProgOnPathSymlink = "on_path_symlink"
+	bpfProgOnPathUnlink  = "on_path_unlink"
+	bpfProgOnRename      = "on_rename"
+	bpfProgOnState       = "on_state"
+	bpfProgOnSymlink     = "on_symlink"
+	bpfProgOnUdp6Send    = "on_udp6_send"
+	bpfProgOnUdpRecv     = "on_udp_recv"
+	bpfProgOnUdpSend     = "on_udp_send"
+	bpfProgOnUnlink      = "on_unlink"
+	bpfProgReadBytes     = "read_bytes"
+	bpfProgReadExisting  = "read_existing"
+	bpfVarUnused1        = "unused1"
+	bpfVarUnused2        = "unused2"
+	bpfVarUnused3        = "unused3"
+	bpfVarUnused4        = "unused4"
+	bpfVarUnused5        = "unused5"
 )
 
 // loadBpf returns the embedded CollectionSpec for bpf.
@@ -169,29 +219,43 @@ type bpfSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfProgramSpecs struct {
-	OnAccept     *ebpf.ProgramSpec `ebpf:"on_accept"`
-	OnAcceptOld  *ebpf.ProgramSpec `ebpf:"on_accept_old"`
-	OnExec       *ebpf.ProgramSpec `ebpf:"on_exec"`
-	OnExit       *ebpf.ProgramSpec `ebpf:"on_exit"`
-	OnFork       *ebpf.ProgramSpec `ebpf:"on_fork"`
-	OnOom        *ebpf.ProgramSpec `ebpf:"on_oom"`
-	OnState      *ebpf.ProgramSpec `ebpf:"on_state"`
-	OnUdp6Send   *ebpf.ProgramSpec `ebpf:"on_udp6_send"`
-	OnUdpRecv    *ebpf.ProgramSpec `ebpf:"on_udp_recv"`
-	OnUdpSend    *ebpf.ProgramSpec `ebpf:"on_udp_send"`
-	ReadBytes    *ebpf.ProgramSpec `ebpf:"read_bytes"`
-	ReadExisting *ebpf.ProgramSpec `ebpf:"read_existing"`
+	OnAccept      *ebpf.ProgramSpec `ebpf:"on_accept"`
+	OnAcceptOld   *ebpf.ProgramSpec `ebpf:"on_accept_old"`
+	OnExec        *ebpf.ProgramSpec `ebpf:"on_exec"`
+	OnExit        *ebpf.ProgramSpec `ebpf:"on_exit"`
+	OnFileOpen    *ebpf.ProgramSpec `ebpf:"on_file_open"`
+	OnFork        *ebpf.ProgramSpec `ebpf:"on_fork"`
+	OnLink        *ebpf.ProgramSpec `ebpf:"on_link"`
+	OnOom         *ebpf.ProgramSpec `ebpf:"on_oom"`
+	OnPathLink    *ebpf.ProgramSpec `ebpf:"on_path_link"`
+	OnPathRename  *ebpf.ProgramSpec `ebpf:"on_path_rename"`
+	OnPathSymlink *ebpf.ProgramSpec `ebpf:"on_path_symlink"`
+	OnPathUnlink  *ebpf.ProgramSpec `ebpf:"on_path_unlink"`
+	OnRename      *ebpf.ProgramSpec `ebpf:"on_rename"`
+	OnState       *ebpf.ProgramSpec `ebpf:"on_state"`
+	OnSymlink     *ebpf.ProgramSpec `ebpf:"on_symlink"`
+	OnUdp6Send    *ebpf.ProgramSpec `ebpf:"on_udp6_send"`
+	OnUdpRecv     *ebpf.ProgramSpec `ebpf:"on_udp_recv"`
+	OnUdpSend     *ebpf.ProgramSpec `ebpf:"on_udp_send"`
+	OnUnlink      *ebpf.ProgramSpec `ebpf:"on_unlink"`
+	ReadBytes     *ebpf.ProgramSpec `ebpf:"read_bytes"`
+	ReadExisting  *ebpf.ProgramSpec `ebpf:"read_existing"`
 }
 
 // bpfMapSpecs contains maps before they are loaded into the kernel.
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type bpfMapSpecs struct {
-	Events  *ebpf.MapSpec `ebpf:"events"`
-	Live    *ebpf.MapSpec `ebpf:"live"`
-	Lost    *ebpf.MapSpec `ebpf:"lost"`
-	Scratch *ebpf.MapSpec `ebpf:"scratch"`
-	Udp     *ebpf.MapSpec `ebpf:"udp"`
+	Events      *ebpf.MapSpec `ebpf:"events"`
+	FileConfig  *ebpf.MapSpec `ebpf:"file_config"`
+	FileEvents  *ebpf.MapSpec `ebpf:"file_events"`
+	FileNames   *ebpf.MapSpec `ebpf:"file_names"`
+	FileScratch *ebpf.MapSpec `ebpf:"file_scratch"`
+	FileWait    *ebpf.MapSpec `ebpf:"file_wait"`
+	Live        *ebpf.MapSpec `ebpf:"live"`
+	Lost        *ebpf.MapSpec `ebpf:"lost"`
+	Scratch     *ebpf.MapSpec `ebpf:"scratch"`
+	Udp         *ebpf.MapSpec `ebpf:"udp"`
 }
 
 // bpfVariableSpecs contains global variables before they are loaded into the kernel.
@@ -202,6 +266,7 @@ type bpfVariableSpecs struct {
 	Unused2 *ebpf.VariableSpec `ebpf:"unused2"`
 	Unused3 *ebpf.VariableSpec `ebpf:"unused3"`
 	Unused4 *ebpf.VariableSpec `ebpf:"unused4"`
+	Unused5 *ebpf.VariableSpec `ebpf:"unused5"`
 }
 
 // bpfObjects contains all objects after they have been loaded into the kernel.
@@ -224,16 +289,26 @@ func (o *bpfObjects) Close() error {
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfMaps struct {
-	Events  *ebpf.Map `ebpf:"events"`
-	Live    *ebpf.Map `ebpf:"live"`
-	Lost    *ebpf.Map `ebpf:"lost"`
-	Scratch *ebpf.Map `ebpf:"scratch"`
-	Udp     *ebpf.Map `ebpf:"udp"`
+	Events      *ebpf.Map `ebpf:"events"`
+	FileConfig  *ebpf.Map `ebpf:"file_config"`
+	FileEvents  *ebpf.Map `ebpf:"file_events"`
+	FileNames   *ebpf.Map `ebpf:"file_names"`
+	FileScratch *ebpf.Map `ebpf:"file_scratch"`
+	FileWait    *ebpf.Map `ebpf:"file_wait"`
+	Live        *ebpf.Map `ebpf:"live"`
+	Lost        *ebpf.Map `ebpf:"lost"`
+	Scratch     *ebpf.Map `ebpf:"scratch"`
+	Udp         *ebpf.Map `ebpf:"udp"`
 }
 
 func (m *bpfMaps) Close() error {
 	return _BpfClose(
 		m.Events,
+		m.FileConfig,
+		m.FileEvents,
+		m.FileNames,
+		m.FileScratch,
+		m.FileWait,
 		m.Live,
 		m.Lost,
 		m.Scratch,
@@ -249,24 +324,34 @@ type bpfVariables struct {
 	Unused2 *ebpf.Variable `ebpf:"unused2"`
 	Unused3 *ebpf.Variable `ebpf:"unused3"`
 	Unused4 *ebpf.Variable `ebpf:"unused4"`
+	Unused5 *ebpf.Variable `ebpf:"unused5"`
 }
 
 // bpfPrograms contains all programs after they have been loaded into the kernel.
 //
 // It can be passed to loadBpfObjects or ebpf.CollectionSpec.LoadAndAssign.
 type bpfPrograms struct {
-	OnAccept     *ebpf.Program `ebpf:"on_accept"`
-	OnAcceptOld  *ebpf.Program `ebpf:"on_accept_old"`
-	OnExec       *ebpf.Program `ebpf:"on_exec"`
-	OnExit       *ebpf.Program `ebpf:"on_exit"`
-	OnFork       *ebpf.Program `ebpf:"on_fork"`
-	OnOom        *ebpf.Program `ebpf:"on_oom"`
-	OnState      *ebpf.Program `ebpf:"on_state"`
-	OnUdp6Send   *ebpf.Program `ebpf:"on_udp6_send"`
-	OnUdpRecv    *ebpf.Program `ebpf:"on_udp_recv"`
-	OnUdpSend    *ebpf.Program `ebpf:"on_udp_send"`
-	ReadBytes    *ebpf.Program `ebpf:"read_bytes"`
-	ReadExisting *ebpf.Program `ebpf:"read_existing"`
+	OnAccept      *ebpf.Program `ebpf:"on_accept"`
+	OnAcceptOld   *ebpf.Program `ebpf:"on_accept_old"`
+	OnExec        *ebpf.Program `ebpf:"on_exec"`
+	OnExit        *ebpf.Program `ebpf:"on_exit"`
+	OnFileOpen    *ebpf.Program `ebpf:"on_file_open"`
+	OnFork        *ebpf.Program `ebpf:"on_fork"`
+	OnLink        *ebpf.Program `ebpf:"on_link"`
+	OnOom         *ebpf.Program `ebpf:"on_oom"`
+	OnPathLink    *ebpf.Program `ebpf:"on_path_link"`
+	OnPathRename  *ebpf.Program `ebpf:"on_path_rename"`
+	OnPathSymlink *ebpf.Program `ebpf:"on_path_symlink"`
+	OnPathUnlink  *ebpf.Program `ebpf:"on_path_unlink"`
+	OnRename      *ebpf.Program `ebpf:"on_rename"`
+	OnState       *ebpf.Program `ebpf:"on_state"`
+	OnSymlink     *ebpf.Program `ebpf:"on_symlink"`
+	OnUdp6Send    *ebpf.Program `ebpf:"on_udp6_send"`
+	OnUdpRecv     *ebpf.Program `ebpf:"on_udp_recv"`
+	OnUdpSend     *ebpf.Program `ebpf:"on_udp_send"`
+	OnUnlink      *ebpf.Program `ebpf:"on_unlink"`
+	ReadBytes     *ebpf.Program `ebpf:"read_bytes"`
+	ReadExisting  *ebpf.Program `ebpf:"read_existing"`
 }
 
 func (p *bpfPrograms) Close() error {
@@ -275,12 +360,21 @@ func (p *bpfPrograms) Close() error {
 		p.OnAcceptOld,
 		p.OnExec,
 		p.OnExit,
+		p.OnFileOpen,
 		p.OnFork,
+		p.OnLink,
 		p.OnOom,
+		p.OnPathLink,
+		p.OnPathRename,
+		p.OnPathSymlink,
+		p.OnPathUnlink,
+		p.OnRename,
 		p.OnState,
+		p.OnSymlink,
 		p.OnUdp6Send,
 		p.OnUdpRecv,
 		p.OnUdpSend,
+		p.OnUnlink,
 		p.ReadBytes,
 		p.ReadExisting,
 	)

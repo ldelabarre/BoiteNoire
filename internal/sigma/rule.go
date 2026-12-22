@@ -28,7 +28,19 @@ const (
 	Process Kind = "process" // lancement d'un programme
 	Network Kind = "network" // connexion
 	Execve  Kind = "execve"  // lancement, vu comme un enregistrement EXECVE d'auditd
+	Files   Kind = "file"    // accès à un fichier ; Rule.Ops dit lesquels
+	Path    Kind = "path"    // accès à un fichier, vu comme un enregistrement PATH d'auditd
 )
+
+// fileOps donne, pour chaque source de règles sur les fichiers, les accès
+// qu'elle examine. file_event est, comme dans Sysmon, un fichier créé ou réécrit.
+var fileOps = map[string][]string{
+	"file_event":  {"create", "write", "rename"},
+	"file_change": {"write"},
+	"file_rename": {"rename"},
+	"file_delete": {"delete"},
+	"file_access": {"read", "write"},
+}
 
 // Support dit dans quelle mesure une règle s'applique aux données collectées.
 type Support string
@@ -55,6 +67,8 @@ type Rule struct {
 	Support        Support  `json:"support"`
 	Missing        []string `json:"missing"` // champs cités mais pas collectés
 	Reason         string   `json:"reason"`  // pourquoi elle n'est pas applicable
+
+	Ops []string `json:"-"` // Files : accès examinés
 
 	cond node
 }
@@ -161,6 +175,8 @@ func Parse(src []byte) (*Rule, error) {
 		r.Kind = Process
 	case ls.Category == "network_connection":
 		r.Kind = Network
+	case fileOps[ls.Category] != nil:
+		r.Kind, r.Ops = Files, fileOps[ls.Category]
 	case ls.Service == "auditd":
 		r.Kind = Execve
 	case ls.Product == "":
@@ -168,6 +184,16 @@ func Parse(src []byte) (*Rule, error) {
 	}
 	c := &compiler{kind: r.Kind, sel: map[string]node{}}
 	cond, err := c.detection(&f.Detection)
+	if err == nil && r.Kind == Execve && c.otherType && cond.can()&canTrue == 0 {
+		// Pas un lancement de programme : un accès à un fichier, peut-être.
+		c2 := &compiler{kind: Path, sel: map[string]node{}}
+		if x, err2 := c2.detection(&f.Detection); err2 == nil && (x.can()&canTrue != 0 || !c2.otherType) {
+			r.Kind, c, cond = Path, c2, x
+		}
+	}
+	if ls.Category == "file_access" {
+		c.missing = append(c.missing, "les lectures que l'agent ne suit pas")
+	}
 	var un unsupported
 	switch {
 	case errors.As(err, &un):
@@ -185,7 +211,7 @@ func Parse(src []byte) (*Rule, error) {
 	case cond.can()&canTrue == 0:
 		r.Support = None
 		if r.Reason = "demande des données qui ne sont pas collectées : " + strings.Join(r.Missing, ", "); c.otherType {
-			r.Reason = "demande d'autres enregistrements d'auditd que les lancements de programmes"
+			r.Reason = "demande d'autres enregistrements d'auditd que les lancements de programmes et les accès aux fichiers"
 		} else if len(r.Missing) == 0 {
 			r.Reason = "ne peut jamais être vraie"
 		}
@@ -199,8 +225,6 @@ func Parse(src []byte) (*Rule, error) {
 
 func logName(category, service string) string {
 	switch {
-	case strings.HasPrefix(category, "file_"):
-		return "l'activité sur les fichiers"
 	case category != "":
 		return "la source « " + category + " »"
 	case service != "":

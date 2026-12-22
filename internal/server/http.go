@@ -111,6 +111,14 @@ func (s *Server) Handler() http.Handler {
 		n, l, err := st.Conns(r.Context(), f)
 		return map[string]any{"total": n, "max": maxCount, "rows": l}, err
 	})
+	get("/api/files", func(r *http.Request, q *query) (any, error) {
+		f := q.filter()
+		if q.err != nil {
+			return nil, nil
+		}
+		n, l, err := st.Files(r.Context(), f)
+		return map[string]any{"total": n, "max": maxCount, "rows": l}, err
+	})
 	get("/api/listeners", func(r *http.Request, q *query) (any, error) {
 		from, to := q.window()
 		h := q.int("host", 0)

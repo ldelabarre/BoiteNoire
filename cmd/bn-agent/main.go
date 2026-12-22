@@ -48,6 +48,10 @@ func main() {
 	if os.Geteuid() != 0 {
 		log.Fatal("bn-agent doit être lancé par root pour charger ses sondes eBPF")
 	}
+	var err error
+	if c.Files, err = agent.ParseFiles(os.Getenv("BN_FILES"), os.Getenv("BN_FILES_READ"), os.Getenv("BN_FILES_IGNORE")); err != nil {
+		log.Fatal(err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := agent.Run(ctx, c); err != nil {

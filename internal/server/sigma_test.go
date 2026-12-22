@@ -30,7 +30,8 @@ detection:
     s: {DestinationPort: 4444, Initiated: 'true', Image|endswith: /nc}
     condition: s
 `
-	fileRule    = "title: Fichier\nid: ffff\nlogsource: {product: linux, category: file_event}\ndetection: {s: {TargetFilename: x}, condition: s}\n"
+	logRule     = "title: Journal\nid: eeee\nlogsource: {product: linux, service: sshd}\ndetection: {s: [Failed], condition: s}\n"
+	fileRule    = "title: Fichier\nid: ffff\nlogsource: {product: linux, category: file_event}\ndetection: {s: {TargetFilename|startswith: /etc/cron.d/, Image|endswith: /bash}, condition: s}\n"
 	windowsRule = "title: Windows\nlogsource: {product: windows}\ndetection: {s: {Image: x}, condition: s}\n"
 )
 
@@ -61,7 +62,7 @@ func ruleIDs(t *testing.T, s *Store) (ids []int64) {
 
 func TestSigmaImportTwice(t *testing.T) {
 	s, _ := newStore(t)
-	if r := importAll(t, s, shellRule, portRule, fileRule, windowsRule, "title: x"); r.Added != 3 || r.Unusable != 1 || r.Other != 1 || r.Failed != 1 {
+	if r := importAll(t, s, shellRule, portRule, logRule, windowsRule, "title: x"); r.Added != 3 || r.Unusable != 1 || r.Other != 1 || r.Failed != 1 {
 		t.Errorf("%+v", r)
 	}
 	ids := ruleIDs(t, s)
@@ -95,6 +96,12 @@ func TestSigmaRun(t *testing.T) {
 		{ID: 2, Proto: "tcp", RAddr: "203.0.113.9", RPort: 4444, Proc: 1, Start: t0},
 		{ID: 3, Proto: "tcp", RAddr: "203.0.113.9", RPort: 50000, LPort: 4444, In: true, Proc: 6, Start: t0},
 	}
+	b.Files = []proto.File{
+		{ID: 1, Proc: 2, Op: "create", Path: "/etc/cron.d/x", Start: t0, End: t0, Count: 1},
+		{ID: 2, Proc: 2, Op: "delete", Path: "/etc/cron.d/x", Start: t0, End: t0, Count: 1},
+		{ID: 3, Proc: 6, Op: "create", Path: "/etc/cron.d/x", Start: t0, End: t0, Count: 1},
+		{ID: 4, Proc: 2, Op: "create", Path: "/etc/cron.d/x", Start: t0 - 5000, End: t0 - 4000, Count: 1}, // hors période
+	}
 	ingest(t, s, 1, b)
 	other := batch("2", "n")
 	other.Procs = b.Procs[:2]
@@ -104,11 +111,11 @@ func TestSigmaRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Rules != 2 || run.Procs != 4 || run.Conns != 3 || len(run.Hits) != 2 {
+	if run.Rules != 3 || run.Procs != 4 || run.Conns != 3 || run.Files != 3 || len(run.Hits) != 3 {
 		t.Fatalf("%+v", run)
 	}
 	for _, h := range run.Hits {
-		if h.Total != 1 || !(len(h.Procs) == 1 && h.Procs[0].ID == 2 && h.Procs[0].Host == 1 || len(h.Conns) == 1 && h.Conns[0].ID == 1) {
+		if h.Total != 1 || !(len(h.Procs) == 1 && h.Procs[0].ID == 2 && h.Procs[0].Host == 1 || len(h.Conns) == 1 && h.Conns[0].ID == 1 || len(h.Files) == 1 && h.Files[0].ID == 1) {
 			t.Errorf("%+v", h)
 		}
 	}

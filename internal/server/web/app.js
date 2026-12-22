@@ -383,7 +383,7 @@ async function machineView(from, to, signal) {
   if (!x.lastSeen) return h('div', { class: 'empty' }, 'Cette machine est inscrite, mais son agent ne s’est encore jamais connecté.');
   const tab = st.tab || 'procs';
   const [tl, body] = await Promise.all([api('timeline', { host: x.id, from, to, n: 120 }, signal), tabBody(tab, x.id, from, to, signal)]);
-  const TABS = [['procs', 'Processus et commandes'], ['conns', 'Connexions'], ['listen', 'Ports en écoute']];
+  const TABS = [['procs', 'Processus et commandes'], ['conns', 'Connexions'], ['files', 'Fichiers'], ['listen', 'Ports en écoute']];
   return h('div', { class: 'page' },
     h('div', { class: 'head' }, h('h1', {}, x.label), x.name && x.name !== x.label && h('span', {}, x.name), h('span', { class: 'muted' }, hostLine(x))),
     (!online(x) || x.lost > 0 || x.missing || Math.abs(x.skew) > 5000) && h('div', { class: 'warn' },
@@ -395,7 +395,8 @@ async function machineView(from, to, signal) {
       h('button', { onclick: () => go({ from: Math.round(from - (to - from) / 2), to: Math.round(Math.min(to + (to - from) / 2, Math.max(to, Date.now() + skewNow))) }) }, 'Dézoomer')),
       chart(tl, from, to, 'Charge', [['cpu', 'CPU', 'blue'], ['mem', 'Mémoire', 'orange']], 'line'),
       chart(tl, from, to, 'Programmes lancés', [['execs', 'Programmes', 'blue']], 'bar'),
-      chart(tl, from, to, 'Connexions ouvertes', [['in', 'Entrantes', 'blue'], ['out', 'Sortantes', 'aqua'], ['fails', 'Échouées', 'crit']], 'bar', true)),
+      chart(tl, from, to, 'Connexions ouvertes', [['in', 'Entrantes', 'blue'], ['out', 'Sortantes', 'aqua'], ['fails', 'Échouées', 'crit']], 'bar', !x.files || x.files === 'off'),
+      x.files && x.files !== 'off' && chart(tl, from, to, 'Fichiers', [['mods', 'Modifiés', 'blue'], ['reads', x.files === 'all' ? 'Lus' : 'Lectures sensibles', 'orange']], 'bar', true)),
     h('section', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, TABS.map(([k, n]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), class: k === tab && 'on', onclick: () => go({ ...clean, tab: k }) }, n))), body));
 }
 
@@ -512,8 +513,32 @@ function connsList(host, from, to, signal) {
   return list('conns', { host, from, to, q: st.q, kind: st.kind, peer: st.peer, peerIP: st.peerIP }, connCols(!host, true), connRow(!host, from, to),
     [['', 'Toutes les connexions'], ['out', 'Émises'], ['in', 'Reçues'], ['failed', 'Échouées']], 'Adresse, nom DNS, port, programme, PID', signal);
 }
+const OPS = { create: ['Créé'], write: ['Écrit'], rename: ['Renommé'], delete: ['Supprimé', 'bad'], read: ['Lu', 'muted'] };
+const baseName = p => p.slice(p.lastIndexOf('/', p.length - 2) + 1);
+// Le dossier est en retrait : le nom du fichier se lit d'abord.
+function fileCell(f) {
+  const group = f.path.endsWith('/'), name = baseName(f.path);
+  return h('td', { class: 'path mono' }, h('div', { title: f.path }, h('span', { class: 'dir' }, f.path.slice(0, f.path.length - name.length)), h('span', { class: 'name' }, name)),
+    group && h('div', { class: 'muted' }, 'autres fichiers de ce dossier, regroupés'),
+    f.old && h('div', { class: 'muted' }, (f.op === 'rename' ? 'avant : ' : 'lien vers ') + f.old));
+}
+const fileCols = (all, who) => [all && 'Machine', 'Heure', 'Accès', '#Fois', 'Fichier', who && 'Programme', who && 'Utilisateur'];
+function fileRow(all, who) {
+  return f => h('tr', who && f.proc ? opener(f.host, f.proc) : {}, machineCell(all, f.host), h('td', { class: 'nw', title: f.end > f.start ? 'jusqu’à ' + when(f.end) : null }, when(f.start)),
+    h('td', { class: 'nw ' + (OPS[f.op]?.[1] || '') }, OPS[f.op]?.[0] || f.op), h('td', { class: 'num' }, num(f.count)), fileCell(f),
+    who && h('td', { class: 'nw' }, f.comm, f.pid > 0 && h('span', { class: 'muted' }, ' ' + f.pid)), who && h('td', { class: 'nw' }, f.user));
+}
+function filesList(host, from, to, signal) {
+  const x = hostById(host);
+  if (x && !x.files) return h('div', { class: 'empty' }, 'L’agent de cette machine ne collecte pas encore les accès aux fichiers : mettez-le à jour.');
+  const off = x?.files === 'off' && h('p', { class: 'muted' }, 'La collecte des fichiers est désactivée sur cette machine (BN_FILES=0 dans son agent.conf).');
+  const l = list('files', { host, from, to, q: st.q, kind: st.kind }, fileCols(!host, true), fileRow(!host, true),
+    [['', 'Tous les accès'], ['mods', 'Modifications'], ['create', 'Créations'], ['write', 'Écritures'], ['rename', 'Renommages'], ['delete', 'Suppressions'], ['read', 'Lectures']], 'Chemin, programme, utilisateur, PID', signal);
+  return off ? l.then(b => h('div', {}, off, b)) : l;
+}
 async function tabBody(tab, host, from, to, signal) {
   if (tab === 'conns') return connsList(host, from, to, signal);
+  if (tab === 'files') return filesList(host, from, to, signal);
   if (tab !== 'listen') return procsList(host, from, to, signal);
   const l = await api('listeners', { host, from, to }, signal);
   if (!l.length) return h('div', { class: 'empty' }, 'Aucun port en écoute relevé sur cette période.');
@@ -523,10 +548,10 @@ async function tabBody(tab, host, from, to, signal) {
 
 // ---- recherche sur toutes les machines ----
 async function searchView(from, to, signal) {
-  const conns = st.tab === 'conns';
+  const tab = st.tab || '';
   return h('div', { class: 'page' }, h('div', { class: 'head' }, h('h1', {}, 'Recherche'), h('span', { class: 'muted' }, 'sur toutes les machines')),
-    h('section', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, [['', 'Processus et commandes'], ['conns', 'Connexions']].map(([k, n]) => h('button', { role: 'tab', 'aria-selected': String(conns === (k === 'conns')), class: conns === (k === 'conns') && 'on', onclick: () => go({ kind: '', peer: '', peerIP: '', tab: k }) }, n))),
-      await (conns ? connsList : procsList)(0, from, to, signal)));
+    h('section', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, [['', 'Processus et commandes'], ['conns', 'Connexions'], ['files', 'Fichiers']].map(([k, n]) => h('button', { role: 'tab', 'aria-selected': String(k === tab), class: k === tab && 'on', onclick: () => go({ kind: '', peer: '', peerIP: '', tab: k }) }, n))),
+      await ({ conns: connsList, files: filesList }[tab] || procsList)(0, from, to, signal)));
 }
 
 // ---- détail d'un processus ----
@@ -551,7 +576,8 @@ async function drawer(signal) {
         if (ai) tr.prepend(h('td', {}, h('button', { 'aria-label': 'Générer une règle Sigma pour cette connexion', onclick: () => newDraft({ host, proc: p.id, conn: c.id },
           [(c.in ? 'Connexion reçue de ' : 'Connexion émise vers ') + ap(c.raddr, c.rport) + (c.in ? ' sur le port ' + c.lport : '') + ' (' + c.proto + '), par ' + (c.comm || 'un programme inconnu'), p.cmd || p.comm]) }, 'Générer')));
         return tr;
-      })))]];
+      })))],
+      d.files.length > 0 && [h('h3', {}, 'Fichiers' + (d.files.length === 200 ? ' (200 derniers accès)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, fileCols().filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.files.map(fileRow())))]];
   } catch (e) {
     if (e.name === 'AbortError') return;
     body = [h('p', { class: 'muted' }, 'Ce processus n’est pas dans les données : ' + e.message)];
@@ -669,11 +695,11 @@ function paintCheck() {
   else if (c.error) out = bad('Règle invalide : ' + c.error);
   else if (c.support === 'none') out = bad('Règle valide, mais non applicable ici : ' + c.reason + '.');
   else {
-    const l = c.procs || c.conns || [], conn = !!c.conns, period = 'sur ' + hostName(d.origin.host) + ', du ' + stamp(c.from) + ' au ' + stamp(c.to);
+    const l = c.procs || c.conns || c.files || [], conn = !!c.conns, period = 'sur ' + hostName(d.origin.host) + ', du ' + stamp(c.from) + ' au ' + stamp(c.to);
     out = [c.match ? h('p', {}, '✓ Règle valide, qui détecte la ligne de départ.') : bad('Règle valide, mais elle ne détecte pas la ligne de départ.'),
       c.missing?.length > 0 && bad('Champs non collectés : ' + c.missing.join(', ') + '. La règle peut manquer des cas.'),
       h('p', {}, c.others < 0 ? 'Trop de données pour compter ses autres résultats : choisissez une période plus courte.' : c.others ? ['Elle détecte aussi ', h('b', {}, plural(c.others, 'autre événement', 'autres événements')), ' ' + period + (c.others > l.length ? ', dont :' : ' :')] : 'Aucun autre événement détecté ' + period + '.'),
-      l.length > 0 && h('ul', { class: 'mono' }, l.map(x => h('li', {}, conn ? (x.in ? '← ' : '→ ') + ap(x.raddr, x.rport) + ' ' + x.comm : cutText(x.cmd || x.comm, 200))))];
+      l.length > 0 && h('ul', { class: 'mono' }, l.map(x => h('li', {}, c.files ? OPS[x.op][0].toLowerCase() + ' ' + x.path + ' ' + x.comm : conn ? (x.in ? '← ' : '→ ') + ap(x.raddr, x.rport) + ' ' + x.comm : cutText(x.cmd || x.comm, 200))))];
   }
   const ok = c && !c.failed && !c.error, sure = ok && c.match && c.support !== 'none';
   box.replaceChildren(...[out].flat().filter(Boolean), ...(d.saveError ? [bad('Pas enregistrée : ' + d.saveError)] : []),
@@ -762,16 +788,17 @@ function runResult() {
   const x = sg.run;
   if (!x) return h('div', { class: 'empty' }, 'Aucune exécution pour l’instant. Choisissez une machine et une période, puis exécutez les règles.');
   const hits = x.hits.map(t => ({ ...t, r: sg.rules.find(r => r.id === t.rule) })).filter(t => t.r).sort((a, b) => levelRank(b.r) - levelRank(a.r) || b.total - a.total);
-  const seen = [x.procs > 0 && plural(x.procs, 'programme lancé', 'programmes lancés'), x.conns > 0 && plural(x.conns, 'connexion')].filter(Boolean).join(' et ');
+  const seen = [x.procs > 0 && plural(x.procs, 'programme lancé', 'programmes lancés'), x.conns > 0 && plural(x.conns, 'connexion'), x.files > 0 && plural(x.files, 'accès', 'accès') + ' à des fichiers'].filter(Boolean).join(', ');
   return h('div', {}, h('p', {}, h('b', {}, hits.length ? plural(hits.length, 'règle a trouvé quelque chose', 'règles ont trouvé quelque chose') : 'Aucune règle n’a rien trouvé'), ' sur ' + hostName(x.host) + ', du ' + stamp(x.from) + ' au ' + stamp(x.to) + '. ',
     h('span', { class: 'muted' }, plural(x.rules, 'règle exécutée', 'règles exécutées') + (seen ? ' sur ' + seen : ', mais aucune donnée collectée à examiner sur cette période') + '.')),
     hits.map(t => h('details', { class: 'hit-rule', open: sg.open.has(t.rule), ontoggle: e => sg.open[e.target.open ? 'add' : 'delete'](t.rule) },
       h('summary', {}, badge(t.r), h('span', { class: 'grow' }, t.r.title), h('span', { class: 'num' }, plural(t.total, 'événement'))),
       h('p', {}, t.r.description, ' ', h('button', { onclick: () => go({ rule: t.rule }) }, 'Voir la règle')),
       t.r.falsePositives?.length > 0 && h('p', { class: 'muted' }, 'Fausses alertes possibles : ' + t.r.falsePositives.join(' ; ')),
-      t.total > (t.procs || t.conns).length && h('p', { class: 'muted' }, 'Les ' + (t.procs || t.conns).length + ' plus récents :'),
+      t.total > (t.procs || t.conns || t.files).length && h('p', { class: 'muted' }, 'Les ' + (t.procs || t.conns || t.files).length + ' plus récents :'),
       h('div', { class: 'scroll' }, t.procs ? h('table', {}, h('tr', {}, ['Début', 'PID', 'Utilisateur', 'Commande', 'Résultat'].map(c => h('th', { class: c === 'PID' && 'num' }, c))),
         t.procs.map(p => h('tr', opener(p.host, p.id), h('td', { class: 'nw' }, stamp(p.start)), h('td', { class: 'num' }, p.pid), h('td', { class: 'nw' }, p.user, p.login && p.login !== p.user && h('span', { class: 'muted' }, ' (' + p.login + ')')), h('td', { class: 'cmd mono' }, h('span', { title: p.cmd }, p.cmd)), h('td', { class: 'nw' }, result(p)))))
+        : t.files ? h('table', {}, h('tr', {}, fileCols(false, true).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), t.files.map(fileRow(false, true)))
         : h('table', {}, h('tr', {}, connCols(false).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), t.conns.map(connRow(false)))))));
 }
 async function ruleDrawer(signal) {

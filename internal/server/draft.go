@@ -425,6 +425,7 @@ type DraftCheck struct {
 	Others  int64    `json:"others"` // autres événements détectés ; -1 : pas pu compter
 	Procs   []Proc   `json:"procs,omitempty"`
 	Conns   []Conn   `json:"conns,omitempty"`
+	Files   []File   `json:"files,omitempty"`
 }
 
 // parseDraft lit un brouillon, qui doit tenir en une seule règle.
@@ -467,7 +468,7 @@ func (s *Store) CheckDraft(ctx context.Context, src string, o Origin, from, to i
 		return nil, err
 	case len(run.Hits) > 0:
 		h := run.Hits[0]
-		c.Others, c.Procs, c.Conns = h.Total, h.Procs[:min(checkSamples, len(h.Procs))], h.Conns[:min(checkSamples, len(h.Conns))]
+		c.Others, c.Procs, c.Conns, c.Files = h.Total, h.Procs[:min(checkSamples, len(h.Procs))], h.Conns[:min(checkSamples, len(h.Conns))], h.Files[:min(checkSamples, len(h.Files))]
 	}
 	return c, nil
 }
