@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -445,22 +446,28 @@ const (
 	checkSamples = 5
 )
 
+// CheckDraft contrôle un brouillon. Sans ligne de départ, Others compte tout ce
+// que la règle trouve ; sans machine, seule la règle elle-même est vérifiée.
 func (s *Store) CheckDraft(ctx context.Context, src string, o Origin, from, to int64) (*DraftCheck, error) {
 	r, err := parseDraft(src)
 	if err != nil {
 		return &DraftCheck{Error: err.Error()}, nil
 	}
-	l, err := s.line(ctx, o)
-	if err != nil && !errors.As(err, new(errNoLine)) {
-		return nil, err
+	var l *line
+	var skip *Origin
+	if o.Proc != 0 || o.Conn != 0 {
+		skip = &o
+		if l, err = s.line(ctx, o); err != nil && !errors.As(err, new(errNoLine)) {
+			return nil, err
+		}
 	}
 	c := &DraftCheck{Support: string(r.Support), Reason: r.Reason, Missing: r.Missing, Match: l != nil && l.match(r)}
-	if r.Support == sigma.None {
+	if r.Support == sigma.None || o.Host == 0 {
 		return c, nil
 	}
 	short, cancel := context.WithTimeout(ctx, checkMax)
 	defer cancel()
-	run, err := s.runSigma(short, o.Host, from, to, []SigmaRule{{Rule: r}}, &o)
+	run, err := s.runSigma(short, o.Host, from, to, []SigmaRule{{Rule: r}}, skip)
 	switch {
 	case short.Err() != nil && ctx.Err() == nil:
 		c.Others = -1
@@ -495,6 +502,40 @@ func (s *Store) SaveDraft(src, model string) (int64, error) {
 	}
 	s.forgetRules()
 	return res.LastInsertId()
+}
+
+// EditRule remplace le texte d'une règle du serveur.
+func (s *Store) EditRule(id int64, src string) error {
+	r, err := parseDraft(src)
+	if err != nil {
+		return errDraft(err.Error())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var uid, old string
+	err = s.w.QueryRow(`SELECT uid, src FROM sigma_rules WHERE id=?`, id).Scan(&uid, &old)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return errDraft("cette règle n'est plus sur le serveur")
+	case err != nil:
+		return err
+	case old == src:
+		return nil
+	}
+	// Sans id dans le texte, l'identifiant vient du titre : en changer le ferait
+	// revenir en double au prochain import.
+	if r.HasID() {
+		uid = r.UID
+	}
+	res, err := s.w.Exec(`UPDATE OR IGNORE sigma_rules SET uid=?, src=?, edited=? WHERE id=?`, uid, src, strconv.FormatInt(time.Now().UnixMilli(), 10), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errDraft("une autre règle du serveur porte déjà cet identifiant (id) : changez-le")
+	}
+	s.forgetRules()
+	return nil
 }
 
 // ---- HTTP ----
@@ -542,22 +583,67 @@ func (s *Server) startDraft(l *line) string {
 }
 
 func (s *Server) draftRoutes(get func(string, func(*http.Request, *query) (any, error)), post func(string, http.HandlerFunc), oops func(http.ResponseWriter, *http.Request, error)) {
-	if s.AI == nil {
-		return
-	}
 	st := s.Store
 	type demand struct {
 		Origin
-		ID       string
+		ID       string // rédaction
+		Rule     int64  // règle à modifier ; 0 : nouvelle
 		From, To int64
 		Source   string
 	}
 	read := func(w http.ResponseWriter, r *http.Request) (in demand, ok bool) {
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, ruleMax)).Decode(&in) != nil {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*ruleMax)).Decode(&in) != nil {
 			fail(w, http.StatusBadRequest, "demande illisible")
 			return in, false
 		}
 		return in, true
+	}
+	post("/api/sigma/check", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := read(w, r)
+		if !ok {
+			return
+		}
+		if in.From >= in.To {
+			fail(w, http.StatusBadRequest, "période invalide")
+			return
+		}
+		s.checking.Lock()
+		defer s.checking.Unlock()
+		if r.Context().Err() != nil { // le texte a encore changé entre-temps
+			return
+		}
+		c, err := st.CheckDraft(r.Context(), in.Source, in.Origin, in.From, in.To)
+		if err != nil {
+			oops(w, r, err)
+			return
+		}
+		reply(w, c)
+	})
+	post("/api/sigma/save", func(w http.ResponseWriter, r *http.Request) {
+		in, ok := read(w, r)
+		if !ok {
+			return
+		}
+		id, err := in.Rule, error(nil)
+		switch {
+		case id != 0:
+			err = st.EditRule(id, in.Source)
+		case s.AI == nil:
+			err = errDraft("aucune IA n'est configurée")
+		default:
+			id, err = st.SaveDraft(in.Source, s.AI.name())
+		}
+		switch {
+		case errors.As(err, new(errDraft)):
+			fail(w, http.StatusBadRequest, err.Error())
+		case err != nil:
+			oops(w, r, err)
+		default:
+			reply(w, map[string]int64{"id": id})
+		}
+	})
+	if s.AI == nil {
+		return
 	}
 	post("/api/sigma/draft", func(w http.ResponseWriter, r *http.Request) {
 		in, ok := read(w, r)
@@ -596,41 +682,5 @@ func (s *Server) draftRoutes(get func(string, func(*http.Request, *query) (any, 
 		}
 		j.Unlock()
 		reply(w, map[string]bool{"ok": true})
-	})
-	post("/api/sigma/check", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := read(w, r)
-		if !ok {
-			return
-		}
-		if in.From >= in.To {
-			fail(w, http.StatusBadRequest, "période invalide")
-			return
-		}
-		s.checking.Lock()
-		defer s.checking.Unlock()
-		if r.Context().Err() != nil { // le texte a encore changé entre-temps
-			return
-		}
-		c, err := st.CheckDraft(r.Context(), in.Source, in.Origin, in.From, in.To)
-		if err != nil {
-			oops(w, r, err)
-			return
-		}
-		reply(w, c)
-	})
-	post("/api/sigma/save", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := read(w, r)
-		if !ok {
-			return
-		}
-		id, err := st.SaveDraft(in.Source, s.AI.name())
-		switch {
-		case errors.As(err, new(errDraft)):
-			fail(w, http.StatusBadRequest, err.Error())
-		case err != nil:
-			oops(w, r, err)
-		default:
-			reply(w, map[string]int64{"id": id})
-		}
 	})
 }

@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS listeners(
   host INTEGER, proto TEXT, addr TEXT, port INTEGER, comm TEXT, pid INTEGER NOT NULL, proc INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
   PRIMARY KEY(host, proto, addr, port, comm)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS metrics(host INTEGER, ts INTEGER, cpu REAL NOT NULL, mem REAL NOT NULL, load REAL NOT NULL, PRIMARY KEY(host, ts)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS sigma_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, src TEXT NOT NULL, imported INTEGER NOT NULL, made TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS sigma_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, src TEXT NOT NULL, imported INTEGER NOT NULL, made TEXT NOT NULL DEFAULT '', edited TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS names(
   addr TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', sure INTEGER NOT NULL DEFAULT 0,
   seen INTEGER NOT NULL, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
@@ -98,7 +98,7 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, fmt.Errorf("%s : %w", f, err)
 	}
 	// Colonnes ajoutées depuis la première version de la base.
-	for _, c := range []string{`hosts ADD COLUMN files`, `sigma_rules ADD COLUMN made`} {
+	for _, c := range []string{`hosts ADD COLUMN files`, `sigma_rules ADD COLUMN made`, `sigma_rules ADD COLUMN edited`} {
 		if _, err := w.Exec(`ALTER TABLE ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			w.Close()
 			return nil, fmt.Errorf("%s : %w", f, err)

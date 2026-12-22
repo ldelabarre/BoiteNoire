@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -172,6 +173,19 @@ func TestDraftHTTP(t *testing.T) {
 		t.Errorf("IA annoncée : %v", m["ai"])
 	}
 
+	// Modifier une règle ne demande pas d'IA.
+	importAll(t, s, portRule)
+	edit, _ := json.Marshal(map[string]any{"rule": ruleIDs(t, s)[0], "source": portRule + "level: low\n"})
+	if c, m := do("POST", "/api/sigma/save", string(edit)); c != 200 {
+		t.Errorf("modification : %d %v", c, m)
+	}
+	if c, m := do("POST", "/api/sigma/check", `{"host":1,"from":1,"to":2,"source":"title: x"}`); c != 200 || m["error"] == "" {
+		t.Errorf("contrôle : %d %v", c, m)
+	}
+	if c, _ := do("POST", "/api/sigma/save", `{"source":"title: x"}`); c != 400 {
+		t.Errorf("nouvelle règle sans IA : %d", c)
+	}
+
 	ai, _ := fakeLLM(t, goodDraft)
 	h, cookie = (&Server{Store: s, AI: ai}).Handler(), "x"
 	for _, p := range [][2]string{{"POST", "draft"}, {"GET", "draft"}, {"POST", "draft/cancel"}, {"POST", "check"}, {"POST", "save"}} {
@@ -281,4 +295,74 @@ func TestWithoutIP(t *testing.T) {
 			t.Errorf("%q : %q, attendu %q", in, got, want)
 		}
 	}
+}
+
+func TestEditRule(t *testing.T) {
+	s := attack(t)
+	importAll(t, s, shellRule, portRule, fileRule)
+	l, _ := s.SigmaRules(context.Background())
+	id := map[string]int64{}
+	for _, r := range l {
+		id[r.Title] = r.ID
+	}
+	shell, port := id["Shell lancé par un serveur web"], id["Port 4444"]
+	mine := strings.Replace(shellRule, "level: high", "level: low", 1)
+	if err := s.EditRule(shell, mine); err != nil {
+		t.Fatal(err)
+	}
+	// portRule n'a pas d'id : changer son titre ne doit pas la dédoubler à l'import.
+	if err := s.EditRule(port, strings.Replace(portRule, "Port 4444", "Port suspect", 1)); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range map[string]string{"invalide": "title: x", "identifiant pris": strings.Replace(mine, "AAAA", "ffff", 1)} {
+		if err := s.EditRule(shell, src); !errors.As(err, new(errDraft)) {
+			t.Errorf("%s : %v", name, err)
+		}
+	}
+	if err := s.EditRule(99, mine); !errors.As(err, new(errDraft)) {
+		t.Errorf("règle inconnue : %v", err)
+	}
+	if r := importAll(t, s, shellRule, portRule, fileRule+"level: low\n"); r.Kept != 2 || r.Updated != 1 || r.Added != 0 {
+		t.Errorf("réimport : %+v", r)
+	}
+	if src, _ := s.SigmaSource(context.Background(), shell); src != mine {
+		t.Error("la modification a été perdue à l'import")
+	}
+
+	// Une règle faite ici n'a pas d'autre éditeur : un import la remplace.
+	own := strings.Replace(shellRule, "AAAA", "bbbb", 1)
+	n, err := s.SaveDraft(own, "essai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EditRule(n, own+"status: test\n"); err != nil {
+		t.Fatal(err)
+	}
+	if r := importAll(t, s, own); r.Updated != 1 {
+		t.Errorf("import d'une règle créée ici : %+v", r)
+	}
+	for _, r := range ruleList(t, s) {
+		if r.ID == n && (r.Made != "essai" || r.Edited != "") || r.ID == shell && r.Edited == "" {
+			t.Errorf("%+v", r)
+		}
+	}
+
+	// Sans ligne de départ, tout est compté ; sans machine, rien.
+	any := strings.Replace(portRule, "Image|endswith: /nc", "Image|endswith: /bash", 1)
+	c, err := s.CheckDraft(context.Background(), any, Origin{Host: 1}, t0-1000, t0+60000)
+	if err != nil || c.Others != 2 || c.Match {
+		t.Errorf("%v %+v", err, c)
+	}
+	if c, err = s.CheckDraft(context.Background(), any, Origin{}, t0-1000, t0+60000); err != nil || c.Others != 0 || c.Support != "full" {
+		t.Errorf("%v %+v", err, c)
+	}
+}
+
+func ruleList(t *testing.T, s *Store) []SigmaRule {
+	t.Helper()
+	l, err := s.SigmaRules(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }
