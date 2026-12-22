@@ -73,6 +73,49 @@ sudo systemctl enable --now bn-agent
 
 `bn-server agent token NOM` remplace un jeton, `bn-server agent remove NOM` efface une machine et ses données.
 
+## Désinstallation
+
+### Agent
+
+Sur la machine à retirer :
+
+```sh
+sudo systemctl disable --now bn-agent
+sudo rm /etc/systemd/system/bn-agent.service /usr/local/bin/bn-agent /etc/boitenoire/agent.conf
+sudo rm -r /var/lib/boitenoire-agent        # données pas encore envoyées
+sudo rmdir --ignore-fail-on-non-empty /etc/boitenoire
+sudo systemctl daemon-reload
+```
+
+Les sondes eBPF disparaissent avec le programme, il n'y a pas besoin de redémarrer.
+
+Ce que la machine a déjà envoyé reste sur le serveur et s'efface à la fin de la durée de conservation. Pour retirer la machine de l'interface et effacer ses données tout de suite, lancez sur le serveur :
+
+```sh
+sudo -u boitenoire bn-server agent remove web01
+```
+
+### Serveur
+
+Désinstallez d'abord les agents, sinon ils continuent de collecter et de remplir leur réserve sur le disque.
+
+```sh
+sudo systemctl disable --now bn-server
+sudo rm /etc/systemd/system/bn-server.service /usr/local/bin/bn-server
+sudo rm -f /etc/boitenoire/server.conf
+sudo rmdir --ignore-fail-on-non-empty /etc/boitenoire
+sudo systemctl daemon-reload
+```
+
+Il reste la base, le certificat et le mot de passe. **La commande suivante efface définitivement tout ce qui a été collecté, pour toutes les machines** ; ne la lancez pas si vous comptez réinstaller le serveur :
+
+```sh
+sudo rm -r /var/lib/boitenoire
+sudo userdel boitenoire
+```
+
+Si l'agent et le serveur sont sur la même machine, chaque partie n'enlève que ses propres fichiers : vous pouvez retirer l'un et garder l'autre.
+
 ## Noyaux
 
 L'agent demande Linux 5.8 ou plus avec BTF, ce qui devrait couvrir Debian 11, Ubuntu 22.04, RHEL 9 et leurs successeurs. Il a été essayé sur Ubuntu 24.04 (6.8) et 22.04 (5.15). RHEL 8 (4.18) n'est pas pris en charge.
