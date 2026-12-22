@@ -159,19 +159,22 @@ sudo systemctl enable --now bn-agent
 Dans le dossier du dépôt, le serveur d'abord :
 
 ```sh
-git pull && make
-sudo install bin/bn-server /usr/local/bin/
-sudo systemctl restart bn-server
+git pull && make &&
+sudo install bin/bn-server /usr/local/bin/ &&
+sudo systemctl restart bn-server &&
+bn-server -version && git describe --tags --always
 ```
+
+Les deux dernières lignes affichées doivent être identiques. Si une étape échoue, les suivantes ne sont pas lancées et l'ancien serveur continue de tourner : lisez l'erreur, puis recommencez.
 
 Puis l'agent, sur chaque machine (copiez-y `bin/bn-agent` si elle n'a pas le dépôt) :
 
 ```sh
-sudo install bin/bn-agent /usr/local/bin/
+sudo install bin/bn-agent /usr/local/bin/ &&
 sudo systemctl restart bn-agent
 ```
 
-Rechargez ensuite la page de l'interface si elle était restée ouverte. `bn-server -version` affiche la version installée.
+Rechargez ensuite la page de l'interface si elle était restée ouverte.
 
 Les données et les réglages sont gardés. Pendant le redémarrage du serveur, les agents mettent leurs lots en réserve. Un ancien agent continue de fonctionner avec un nouveau serveur, sans ce qu'il ne sait pas encore collecter.
 
