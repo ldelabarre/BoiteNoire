@@ -81,6 +81,30 @@ sudo systemctl enable --now bn-agent
 
 `bn-server agent token NOM` remplace un jeton, `bn-server agent remove NOM` efface une machine et ses données.
 
+## Règles Sigma
+
+[Sigma](https://sigmahq.io) est un format de règles de détection partagé par la communauté. La page « Règles Sigma » de l'interface importe des règles sur le serveur, puis les exécute sur la machine et la période de votre choix.
+
+1. **Importer** : des fichiers `.yml`, ou une archive `.zip` qui en contient, par exemple celles que [SigmaHQ publie](https://github.com/SigmaHQ/sigma/releases/latest). Les règles écrites pour un autre système que Linux sont laissées de côté. Réimporter une règle la met à jour.
+2. **Exécuter** : toutes les règles applicables, celles que garde le filtre, ou une seule. Rien n'est lancé sur la machine : les règles examinent ce que le serveur a déjà reçu d'elle.
+3. **Lire** : les règles qui ont trouvé quelque chose, les plus graves d'abord, avec les événements en cause.
+
+| Source de la règle | Examinée sur |
+|---|---|
+| `process_creation` | les programmes présents pendant la période : `Image`, `CommandLine`, `User`, `ProcessId`, et les mêmes pour le parent |
+| `network_connection` | les connexions présentes pendant la période : `Image`, `User`, `ProcessId`, `Protocol`, `Initiated`, adresses et ports source et destination |
+| `auditd` | les lancements de programmes seulement (`type: EXECVE`, `a0`, `a1`…) |
+
+Une règle qui demande autre chose (fichiers, journaux, nom DNS du distant, répertoire courant…) est marquée « Non applicable », avec la raison. Si elle peut aboutir sans le champ qui manque, elle est marquée « En partie ». Sur les 249 règles Linux de SigmaHQ au 22 décembre 2026, 177 s'appliquent, dont 5 en partie.
+
+À savoir :
+
+- Une règle qui cherche un mot de passe dans une commande peut ne rien trouver : l'agent l'a remplacé par `***`.
+- Si un processus lance plusieurs programmes à la suite sans changer de PID (`exec`), seul le dernier est connu.
+- Les règles de corrélation, les comptages (`| count()`, `timeframe`) et les expressions régulières avec `(?=…)` ne sont pas pris en charge.
+- Le résultat d'une exécution reste affiché jusqu'à la suivante ou au rechargement de la page ; il n'est pas enregistré.
+- Compter environ 13 secondes pour 300 000 programmes et 177 règles.
+
 ## Désinstallation
 
 ### Agent
@@ -156,6 +180,7 @@ Certains noyaux allégés, comme `linux-kvm` d'Ubuntu, n'ont pas ftrace. L'agent
 internal/probe    sondes eBPF (probe.bpf.c) et leur chargeur
 internal/agent    suivi des processus et connexions, réserve sur disque, masquage
 internal/proto    format des lots
+internal/sigma    lecture et évaluation des règles Sigma
 internal/server   stockage, requêtes, HTTP, interface (web/, sans dépendance ni étape de construction)
 ```
 

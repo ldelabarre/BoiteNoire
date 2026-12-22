@@ -37,6 +37,8 @@ type Server struct {
 	mu       sync.Mutex
 	sessions map[string]time.Time
 	fails    map[string][]time.Time
+
+	running sync.Mutex // une seule exécution de règles à la fois
 }
 
 func (s *Server) Handler() http.Handler {
@@ -124,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		return d, err
 	})
+	s.sigmaRoutes(m, get)
 	web, _ := fs.Sub(webFiles, "web")
 	files := http.FileServerFS(web)
 	m.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {

@@ -43,7 +43,10 @@ const plural = (n, w, p) => num(n) + ' ' + (n > 1 ? p || w + 's' : w);
 async function api(path, params, signal) {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) if (v !== '' && v != null) q.set(k, v);
-  const r = await fetch('/api/' + path + '?' + q, { signal });
+  return answer(await fetch('/api/' + path + '?' + q, { signal }));
+}
+const send = async (path, body) => answer(await fetch('/api/' + path, { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body) }));
+async function answer(r) {
   const j = await r.json().catch(() => ({ error: 'réponse illisible' }));
   if (r.status === 401) { login(); throw new DOMException('', 'AbortError'); }
   if (!r.ok) throw new Error(j.error || r.statusText);
@@ -67,7 +70,7 @@ function link(c) {
   for (const k in q) if (q[k] === '' || q[k] == null) delete q[k];
   return '#/' + view + (id && view === 'machine' ? '/' + id : '') + '?' + new URLSearchParams(q);
 }
-const clean = { q: '', kind: '', tab: '', peer: '', peerIP: '', proc: '', ph: '' };
+const clean = { q: '', kind: '', tab: '', peer: '', peerIP: '', proc: '', ph: '', rule: '', level: '', sh: '' };
 const go = (c, replace) => { const l = link(c); replace ? location.replace(l) : location.hash = l; };
 function win() {
   if (st.from) return [+st.from, +st.to];
@@ -106,6 +109,7 @@ function header(from, to) {
     h('a', { class: 'brand', href: link({ view: 'carte', ...clean }) }, h('img', { src: 'icon.svg', alt: '' }), 'Boîte noire'),
     h('nav', {}, h('a', { href: link({ view: 'carte', ...clean }), class: st.view === 'carte' && 'on' }, 'Carte'),
       h('a', { href: link({ view: 'recherche', ...clean }), class: st.view === 'recherche' && 'on' }, 'Recherche'),
+      h('a', { href: link({ view: 'sigma', ...clean, sh: st.view === 'machine' ? st.id : '' }), class: st.view === 'sigma' && 'on' }, 'Règles Sigma'),
       st.view === 'machine' && h('a', { class: 'on', href: link({}) }, hostName(st.id))),
     h('div', { class: 'time' },
       h('div', { class: 'seg' }, RANGES.map(([k, n]) => h('button', { class: !st.from && st.r === k && 'on', onclick: () => go({ r: k }) }, n))),
@@ -124,7 +128,7 @@ async function render(auto) {
     const x = await api('hosts', {}, signal);
     hosts = x.hosts; skewNow = x.now - Date.now();
     const [from, to] = win();
-    const view = { machine: machineView, recherche: searchView }[st.view] || mapView;
+    const view = { machine: machineView, recherche: searchView, sigma: sigmaView }[st.view] || mapView;
     // Un rafraîchissement ne touche pas à ce que la personne est en train de saisir.
     const main = await view(from, to, signal);
     if (signal.aborted) return;
@@ -144,7 +148,8 @@ async function render(auto) {
     const box = h('div', { class: 'err', role: 'alert' }, 'Impossible de charger les données : ' + e.message);
     $('main') ? $('main').prepend(box) : $('#app').replaceChildren(box);
   }
-  if (!st.from && !signal.aborted) timer = setTimeout(() => dragging ? render.later = true : render(true), 10000);
+  // La page des règles ne montre rien de vivant : la redessiner ne ferait que gêner.
+  if (!st.from && !signal.aborted && st.view !== 'sigma') timer = setTimeout(() => dragging ? render.later = true : render(true), 10000);
 }
 let dragging = false;
 
@@ -516,6 +521,7 @@ async function searchView(from, to, signal) {
 
 // ---- détail d'un processus ----
 async function drawer(signal) {
+  if (st.rule && !st.proc) return ruleDrawer(signal);
   if (!st.proc) { $('.drawer')?.remove(); return; }
   const host = +st.ph, close = () => go({ proc: '', ph: '' });
   let body;
@@ -533,11 +539,120 @@ async function drawer(signal) {
     if (e.name === 'AbortError') return;
     body = [h('p', { class: 'muted' }, 'Ce processus n’est pas dans les données : ' + e.message)];
   }
-  const old = $('.drawer'), top = old?.dataset.id === st.proc ? old.scrollTop : 0;
-  const el = h('aside', { class: 'drawer', 'data-id': st.proc, 'aria-label': 'Détail du processus' }, h('button', { class: 'close', onclick: close }, 'Fermer'), body);
+  showDrawer(st.proc, 'Détail du processus', close, body);
+}
+function showDrawer(id, label, close, body) {
+  const old = $('.drawer'), top = old?.dataset.id === id ? old.scrollTop : 0;
+  const el = h('aside', { class: 'drawer', 'data-id': id, 'aria-label': label }, h('button', { class: 'close', onclick: close }, 'Fermer'), body);
   old ? old.replaceWith(el) : $('#app').append(el);
   el.scrollTop = top;
 }
-addEventListener('keydown', e => { if (e.key === 'Escape' && st.proc) go({ proc: '', ph: '' }); });
+
+// ---- règles Sigma ----
+const LEVELS = [['informational', 'Info'], ['low', 'Faible'], ['medium', 'Moyenne'], ['high', 'Élevée'], ['critical', 'Critique']];
+const levelRank = r => LEVELS.findIndex(l => l[0] === r.level);
+const badge = r => h('span', { class: 'level l-' + (LEVELS[levelRank(r)]?.[0] || 'none') }, LEVELS[levelRank(r)]?.[1] || 'Non précisée');
+// Ce qui ne tient pas dans l'adresse : le dernier résultat, l'import, l'exécution en cours.
+const sg = { rules: [], run: null, busy: '', report: null, error: '', open: new Set() };
+async function sigmaDo(what, f) {
+  sg.busy = what; sg.error = '';
+  render();
+  try { await f(); } catch (e) { if (e.name === 'AbortError') return; sg.error = e.message; } finally { sg.busy = ''; }
+  if (st.view === 'sigma') render();
+}
+const usable = r => r.support !== 'none';
+function shownRules() {
+  const words = (st.q || '').toLowerCase().split(/\s+/).filter(Boolean), min = LEVELS.findIndex(l => l[0] === st.level);
+  return sg.rules.filter(r => levelRank(r) >= min && words.every(w => [r.title, r.description, r.uid, ...(r.tags || [])].join(' ').toLowerCase().includes(w)));
+}
+function runRules(rules) {
+  const host = +$('#sigma-host').value, [from, to] = win().map(Math.round);
+  return sigmaDo('run', async () => {
+    const run = await send('sigma/run', { host, from, to, ids: rules.map(r => r.id) });
+    sg.run = run; sg.report = null; sg.open.clear();
+    if (st.view === 'sigma') go({ tab: 'resultats', rule: '', sh: host }, true);
+  });
+}
+function importRules(files) {
+  const f = new FormData();
+  for (const x of files) f.append('file', x);
+  return sigmaDo('import', async () => { sg.report = null; sg.report = await send('sigma/import', f); if (st.tab) go({ tab: '' }, true); });
+}
+const deleteRules = rules => sigmaDo('delete', async () => { await send('sigma/delete', { ids: rules.map(r => r.id) }); sg.report = null; if (st.rule) go({ rule: '' }, true); });
+
+async function sigmaView(from, to, signal) {
+  sg.rules = await api('sigma/rules', {}, signal);
+  const shown = shownRules(), runnable = shown.filter(usable), tab = st.tab === 'resultats' ? 'resultats' : '';
+  const seen = hosts.filter(x => x.lastSeen);
+  const file = h('input', { type: 'file', multiple: true, accept: '.yml,.yaml,.zip', hidden: true, onchange: () => file.files.length && importRules(file.files) });
+  const pick = h('button', { disabled: !!sg.busy, class: !sg.rules.length && 'primary', onclick: () => file.click() }, sg.busy === 'import' ? 'Import en cours…' : 'Importer des règles');
+  return h('div', { class: 'page' },
+    h('div', { class: 'head' }, h('h1', {}, 'Règles Sigma'), h('span', { class: 'muted' }, sg.rules.length ? plural(sg.rules.length, 'règle') + ', dont ' + plural(sg.rules.filter(usable).length, 'applicable') : 'aucune règle pour l’instant')),
+    sg.error && h('div', { class: 'warn', role: 'alert' }, sg.error),
+    sg.report && importReport(sg.report),
+    h('section', { class: 'panel run' },
+      h('label', {}, 'Machine ', h('select', { id: 'sigma-host', onchange: e => go({ sh: e.target.value }, true) }, seen.map(x => h('option', { value: x.id, selected: x.id === +st.sh }, x.label)))),
+      h('span', { class: 'muted' }, 'du ' + stamp(from) + ' au ' + stamp(to) + ' (période choisie en haut)'),
+      h('button', { class: sg.rules.length > 0 && 'primary', disabled: !!sg.busy || !runnable.length || !seen.length, onclick: () => runRules(runnable) }, sg.busy === 'run' ? 'Exécution en cours…' : 'Exécuter ' + plural(runnable.length, 'règle')),
+      pick, file),
+    h('section', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, [['', 'Règles'], ['resultats', 'Résultats' + (sg.run ? ' (' + num(sg.run.hits.length) + ')' : '')]].map(([k, n]) =>
+      h('button', { role: 'tab', 'aria-selected': String(k === tab), class: k === tab && 'on', onclick: () => go({ tab: k }) }, n))),
+      tab ? runResult() : ruleList(shown, runnable)));
+}
+function importReport(r) {
+  const parts = [r.added && plural(r.added, 'ajoutée'), r.updated && plural(r.updated, 'mise à jour', 'mises à jour'), r.unchanged && plural(r.unchanged, 'déjà présente'), r.failed && plural(r.failed, 'refusée')].filter(Boolean);
+  return h('div', { class: 'warn', role: 'status' }, h('div', {}, 'Import terminé : ' + (parts.join(', ') || 'aucune règle pour Linux') + '.'),
+    r.unusable > 0 && h('div', {}, plural(r.unusable, 'règle importée ne peut', 'règles importées ne peuvent') + ' pas s’appliquer aux données collectées ; la colonne État dit pourquoi.'),
+    r.other > 0 && h('div', {}, plural(r.other, 'règle laissée', 'règles laissées') + ' de côté : écrites pour un autre système que Linux.'),
+    r.errors.length > 0 && h('details', {}, h('summary', {}, r.errors.length < r.failed ? 'Les ' + r.errors.length + ' premiers refus' : 'Refus'), r.errors.map(e => h('div', {}, h('span', { class: 'mono' }, e.file), ' : ' + e.error))));
+}
+const support = r => r.support === 'full' ? 'Applicable' : r.support === 'none' ? h('span', { class: 'muted' }, 'Non applicable : ' + r.reason)
+  : ['En partie', h('div', { class: 'muted' }, 'sans ' + r.missing.join(', ') + ', peut manquer des cas')];
+function ruleList(shown, runnable) {
+  if (!sg.rules.length) return h('div', { class: 'empty' }, 'Importez des fichiers .yml, ou une archive .zip qui en contient. Le projet SigmaHQ en publie des milliers ; seules celles pour Linux seront gardées. ',
+    h('a', { href: 'https://github.com/SigmaHQ/sigma/releases/latest', target: '_blank', rel: 'noopener noreferrer' }, 'Voir les archives de SigmaHQ'));
+  const hint = 'Titre, description, technique ATT&CK';
+  const open = r => ({ class: 'click', tabindex: 0, onclick: () => getSelection().isCollapsed && go({ rule: r.id }), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) go({ rule: r.id }); } });
+  return h('div', {}, h('div', { class: 'filters' },
+    h('input', { type: 'search', 'data-keep': 'q', placeholder: hint, 'aria-label': hint, value: st.q || '', oninput: e => { clearTimeout(typing); const v = e.target.value; typing = setTimeout(() => go({ q: v }, true), 300); } }),
+    h('select', { 'aria-label': 'Gravité', 'data-keep': 'level', onchange: e => go({ level: e.target.value }) }, [['', 'Toutes les gravités'], ['low', 'Faible et plus'], ['medium', 'Moyenne et plus'], ['high', 'Élevée et plus'], ['critical', 'Critique']].map(([k, n]) => h('option', { value: k, selected: k === (st.level || '') }, n))),
+    h('span', { class: 'muted' }, plural(shown.length, 'règle') + ', ' + plural(runnable.length, 'applicable')),
+    h('button', { class: 'end', disabled: !!sg.busy || !shown.length, onclick: () => confirm('Supprimer ' + plural(shown.length, 'règle') + ' du serveur ?') && deleteRules(shown) }, 'Supprimer ces règles')),
+    shown.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Gravité', 'Règle', 'Source', 'État', ''].map(c => h('th', {}, c)))),
+      h('tbody', {}, shown.map(r => h('tr', open(r), h('td', {}, badge(r)), h('td', { class: 'rule' }, r.title, h('div', { class: 'muted' }, r.description)), h('td', { class: 'nw' }, r.source), h('td', { class: 'state' }, support(r)),
+        h('td', {}, usable(r) && h('button', { disabled: !!sg.busy, 'aria-label': 'Exécuter ' + r.title, onclick: e => { e.stopPropagation(); runRules([r]); } }, 'Exécuter'))))))) : h('div', { class: 'empty' }, 'Aucune règle ne correspond à ce filtre.'));
+}
+function runResult() {
+  const x = sg.run;
+  if (!x) return h('div', { class: 'empty' }, 'Aucune exécution pour l’instant. Choisissez une machine et une période, puis exécutez les règles.');
+  const hits = x.hits.map(t => ({ ...t, r: sg.rules.find(r => r.id === t.rule) })).filter(t => t.r).sort((a, b) => levelRank(b.r) - levelRank(a.r) || b.total - a.total);
+  const seen = [x.procs > 0 && plural(x.procs, 'programme lancé', 'programmes lancés'), x.conns > 0 && plural(x.conns, 'connexion')].filter(Boolean).join(' et ');
+  return h('div', {}, h('p', {}, h('b', {}, hits.length ? plural(hits.length, 'règle a trouvé quelque chose', 'règles ont trouvé quelque chose') : 'Aucune règle n’a rien trouvé'), ' sur ' + hostName(x.host) + ', du ' + stamp(x.from) + ' au ' + stamp(x.to) + '. ',
+    h('span', { class: 'muted' }, plural(x.rules, 'règle exécutée', 'règles exécutées') + (seen ? ' sur ' + seen : ', mais aucune donnée collectée à examiner sur cette période') + '.')),
+    hits.map(t => h('details', { class: 'hit-rule', open: sg.open.has(t.rule), ontoggle: e => sg.open[e.target.open ? 'add' : 'delete'](t.rule) },
+      h('summary', {}, badge(t.r), h('span', { class: 'grow' }, t.r.title), h('span', { class: 'num' }, plural(t.total, 'événement'))),
+      h('p', {}, t.r.description, ' ', h('button', { onclick: () => go({ rule: t.rule }) }, 'Voir la règle')),
+      t.r.falsePositives?.length > 0 && h('p', { class: 'muted' }, 'Fausses alertes possibles : ' + t.r.falsePositives.join(' ; ')),
+      t.total > (t.procs || t.conns).length && h('p', { class: 'muted' }, 'Les ' + (t.procs || t.conns).length + ' plus récents :'),
+      h('div', { class: 'scroll' }, t.procs ? h('table', {}, h('tr', {}, ['Début', 'PID', 'Utilisateur', 'Commande', 'Résultat'].map(c => h('th', { class: c === 'PID' && 'num' }, c))),
+        t.procs.map(p => h('tr', opener(p.host, p.id), h('td', { class: 'nw' }, stamp(p.start)), h('td', { class: 'num' }, p.pid), h('td', { class: 'nw' }, p.user, p.login && p.login !== p.user && h('span', { class: 'muted' }, ' (' + p.login + ')')), h('td', { class: 'cmd mono' }, h('span', { title: p.cmd }, p.cmd)), h('td', { class: 'nw' }, result(p)))))
+        : h('table', {}, h('tr', {}, connCols(false).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), t.conns.map(connRow(false)))))));
+}
+async function ruleDrawer(signal) {
+  const close = () => go({ rule: '' }), r = sg.rules.find(x => x.id === +st.rule);
+  let body = [h('p', { class: 'muted' }, 'Cette règle n’est plus sur le serveur.')];
+  if (r) {
+    const { source } = await api('sigma/source', { id: r.id }, signal);
+    const list = (n, l, f = x => x) => l?.length > 0 && [n, l.map(x => h('div', {}, f(x)))];
+    const url = x => /^https?:\/\//.test(x) ? h('a', { href: x, target: '_blank', rel: 'noopener noreferrer' }, x) : x;
+    body = [h('h2', {}, r.title), h('p', {}, badge(r)), h('p', {}, r.description),
+      h('dl', {}, [['État', support(r)], ['Source', r.source], ['Auteur', r.author], ['Licence', r.license], ['Maturité', r.status], list('Étiquettes', r.tags), list('Fausses alertes', r.falsePositives), list('Références', r.references, url), ['Importée', stamp(r.imported)]]
+        .filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
+      h('div', { class: 'act' }, usable(r) && h('button', { class: 'primary', disabled: !!sg.busy, onclick: () => runRules([r]) }, 'Exécuter cette règle'), ' ', h('button', { disabled: !!sg.busy, onclick: () => deleteRules([r]) }, 'Supprimer')),
+      h('pre', { class: 'mono' }, source)];
+  }
+  showDrawer(st.rule, 'Détail de la règle', close, body);
+}
+addEventListener('keydown', e => { if (e.key === 'Escape' && (st.proc || st.rule)) go(st.proc ? { proc: '', ph: '' } : { rule: '' }); });
 addEventListener('hashchange', () => render());
 render();
