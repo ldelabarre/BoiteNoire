@@ -78,7 +78,9 @@ func (s *Store) line(ctx context.Context, o Origin) (*line, error) {
 	if up != nil {
 		l.context["ancêtres du parent"] = up
 	}
-	if p.Unit != "" {
+	if strings.HasSuffix(p.Unit, ".service") {
+		l.context["service systemd"] = p.Unit
+	} else if p.Unit != "" {
 		l.context["service ou conteneur"] = p.Unit
 	}
 	if p.Login != "" && p.Login != p.User {
@@ -236,6 +238,25 @@ func (a *AI) Draft(ctx context.Context, l *line) (string, error) {
 
 var attackTag = regexp.MustCompile(`^attack\.(t\d{4}(\.\d{3})?|[a-z][a-z-]+)$`)
 
+var ipv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
+
+// withoutIP garde ce qui précède une adresse dans un morceau de commande, ou ce
+// qui la suit : la même technique viendra d'une autre adresse. Les petits
+// modèles l'oublient, même quand la consigne le dit.
+func withoutIP(v string) string {
+	at := ipv4.FindStringIndex(v)
+	if at == nil {
+		return v
+	}
+	if before := v[:at[0]]; len(strings.TrimSpace(before)) >= 4 {
+		return before
+	}
+	if after := v[at[1]:]; len(strings.TrimSpace(after)) >= 4 {
+		return withoutIP(after)
+	}
+	return v
+}
+
 // rule écrit la règle. why dit quelles conditions la ligne ne remplit pas.
 func (p *proposal) rule(l *line, model string) (src, why string, err error) {
 	str := func(s string) *yaml.Node {
@@ -275,6 +296,9 @@ func (p *proposal) rule(l *line, model string) (src, why string, err error) {
 		}
 		var vals []string
 		for _, v := range c.Values {
+			if strings.HasSuffix(c.Field, "CommandLine") && strings.HasPrefix(c.Match, "contient") {
+				v = withoutIP(v)
+			}
 			if v != "" && !slices.Contains(vals, v) {
 				vals = append(vals, v)
 			}

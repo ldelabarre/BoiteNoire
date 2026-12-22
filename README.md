@@ -18,6 +18,7 @@ machine C ─ bn-agent ─┘
 - [Chercher sur toutes les machines](#la-recherche) une commande, un utilisateur, une adresse ou un nom.
 - [Mettre un nom sur les adresses extérieures](#les-noms-dns) grâce au DNS.
 - [Repérer les comportements suspects](#la-détection-avec-sigma) avec des règles Sigma.
+- [Faire rédiger une règle par une IA locale](#la-rédaction-de-règles-par-ia) à partir d'une ligne suspecte.
 
 Pour l'essayer, passez à l'[installation](#installation). L'agent et le serveur peuvent tourner sur la même machine.
 
@@ -58,6 +59,12 @@ Les adresses extérieures portent leur nom DNS sur la carte, dans les listes et 
 ![Le résultat de cinq règles Sigma exécutées sur une machine](docs/captures/sigma.png)
 
 Importez des règles [Sigma](https://sigmahq.io), les vôtres ou celles de la communauté, et exécutez-les sur la machine et la période de votre choix. Elles examinent ce qui est déjà collecté, donc aussi le passé. Voir [le mode d'emploi et les règles prises en charge](#règles-sigma).
+
+### La rédaction de règles par IA
+
+![Un brouillon de règle Sigma, contrôlé et prêt à être corrigé ou enregistré](docs/captures/regle-ia.png)
+
+Depuis le détail d'un processus ou de l'une de ses connexions, un bouton demande une règle Sigma à votre propre modèle, servi par llama.cpp. Le serveur vérifie qu'elle détecte la ligne de départ et compte ce qu'elle trouve d'autre ; vous la corrigez, puis vous l'enregistrez. Sans modèle configuré, le bouton n'apparaît pas. Voir [les réglages et les limites](#faire-rédiger-une-règle-par-une-ia).
 
 ## Ce qui est collecté
 

