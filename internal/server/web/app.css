@@ -24,7 +24,7 @@ header .brand img{width:22px;height:22px}
 .author{position:relative}
 .author summary{list-style:none;cursor:pointer;padding:5px 10px;border-radius:6px}.author summary::-webkit-details-marker{display:none}
 .author summary::after{content:'▾';margin-left:5px;color:var(--muted)}.author[open] summary{background:var(--hover)}
-.author div{position:absolute;left:0;top:calc(100% + 6px);display:grid;gap:8px;padding:12px 16px;white-space:nowrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px #0003}
+.author div{position:absolute;z-index:2;left:0;top:calc(100% + 6px);display:grid;gap:8px;padding:12px 16px;white-space:nowrap;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px #0003}
 nav{display:flex;gap:4px;margin-right:auto}
 nav a{padding:5px 10px;border-radius:6px;color:var(--text)}nav a.on{background:var(--sel);color:var(--accent)}
 .time{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
