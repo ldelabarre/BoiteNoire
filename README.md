@@ -58,6 +58,7 @@ BN_LISTEN=:8443
 BN_KEEP=720h                       # conservation, 30 jours par défaut
 BN_TLS_CERT=/chemin/cert.pem       # votre certificat
 BN_TLS_KEY=/chemin/cle.pem
+BN_DNS=0                           # ne pas chercher les noms DNS (voir plus bas)
 ```
 
 Changer le mot de passe : `sudo -u boitenoire bn-server passwd`, puis tapez-le et terminez par Entrée et Ctrl-D.
@@ -80,6 +81,28 @@ sudo systemctl enable --now bn-agent
 ```
 
 `bn-server agent token NOM` remplace un jeton, `bn-server agent remove NOM` efface une machine et ses données.
+
+### Mettre à jour le serveur
+
+Dans le dossier du dépôt :
+
+```sh
+git pull && make
+sudo install bin/bn-server /usr/local/bin/
+sudo systemctl restart bn-server
+```
+
+Les données et les réglages sont gardés. Pendant le redémarrage, les agents mettent leurs lots en réserve.
+
+## Noms DNS des adresses extérieures
+
+Le serveur cherche le nom DNS (recherche inverse) de chaque adresse qui n'est pas celle d'une machine suivie, et l'affiche avec l'adresse sur la carte, dans les listes de connexions et dans le détail des processus. Le nom peut aussi servir de recherche. L'agent n'y est pour rien.
+
+- **Ce n'est pas toujours le nom du site.** Le DNS inverse donne le nom que le propriétaire de l'adresse a choisi : souvent celui de l'hébergeur (`….compute.amazonaws.com`), parfois rien du tout.
+- **« Non confirmé »** : le nom annoncé ne ramène pas à l'adresse. C'est fréquent et souvent innocent, mais n'importe qui peut donner à son adresse le nom d'un autre : ne vous y fiez pas.
+- **Rien n'attend le DNS.** Les noms sont cherchés en arrière-plan et apparaissent quelques secondes après l'adresse. Une adresse encore active est vérifiée à nouveau chaque jour ; c'est le dernier nom connu qui s'affiche, même sur une période passée.
+- **Confidentialité.** Le serveur DNS de la machine où tourne `bn-server` voit passer les adresses contactées par toutes vos machines, et le propriétaire d'une adresse peut voir qu'on a cherché son nom. Pour ne rien demander, mettez `BN_DNS=0` dans `/etc/boitenoire/server.conf` et redémarrez `bn-server`.
+- `/etc/hosts` du serveur est lu en premier : vous pouvez y nommer votre box ou votre imprimante.
 
 ## Règles Sigma
 

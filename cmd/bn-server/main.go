@@ -50,6 +50,7 @@ func main() {
 	key := flag.String("tls-key", os.Getenv("BN_TLS_KEY"), "clé privée PEM (BN_TLS_KEY)")
 	plain := flag.Bool("http", os.Getenv("BN_HTTP") == "1", "sert en HTTP, derrière un relais qui chiffre (BN_HTTP=1)")
 	keep := flag.Duration("keep", duration("BN_KEEP", 30*24*time.Hour), "durée de conservation (BN_KEEP, par exemple 720h)")
+	dns := flag.Bool("dns", os.Getenv("BN_DNS") != "0", "cherche le nom DNS des adresses extérieures (BN_DNS=0 pour ne pas le faire)")
 	v := flag.Bool("version", false, "affiche la version")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
 	flag.Parse()
@@ -68,7 +69,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer st.Close()
-	if err := run(st, *data, *addr, *cert, *key, *plain, *keep); err != nil {
+	if err := run(st, *data, *addr, *cert, *key, *plain, *dns, *keep); err != nil {
 		st.Close()
 		log.Fatal(err)
 	}
@@ -93,14 +94,14 @@ func duration(k string, def time.Duration) time.Duration {
 	return d
 }
 
-func run(st *server.Store, data, addr, cert, key string, plain bool, keep time.Duration) error {
+func run(st *server.Store, data, addr, cert, key string, plain, dns bool, keep time.Duration) error {
 	own := cert == "" && !plain
 	if own {
 		cert, key = filepath.Join(data, "cert.pem"), filepath.Join(data, "key.pem")
 	}
 	switch a := flag.Args(); {
 	case len(a) == 0 || len(a) == 1 && a[0] == "serve":
-		return serve(st, addr, cert, key, plain, own, keep)
+		return serve(st, addr, cert, key, plain, own, dns, keep)
 	case len(a) == 3 && a[0] == "agent" && (a[1] == "add" || a[1] == "token"):
 		f := st.AddHost
 		if a[1] == "token" {
@@ -141,7 +142,7 @@ func run(st *server.Store, data, addr, cert, key string, plain bool, keep time.D
 	return nil
 }
 
-func serve(st *server.Store, addr, cert, key string, plain, own bool, keep time.Duration) error {
+func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep time.Duration) error {
 	if !st.HasPassword() {
 		p := rand.Text()[:16]
 		if err := st.SetPassword(p); err != nil {
@@ -166,6 +167,9 @@ func serve(st *server.Store, addr, cert, key string, plain, own bool, keep time.
 			}
 		}
 	}()
+	if dns {
+		go st.ResolveNames(ctx)
+	}
 	go func() {
 		<-ctx.Done()
 		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)

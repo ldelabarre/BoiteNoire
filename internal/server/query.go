@@ -113,15 +113,17 @@ type Port struct {
 // Edge va de celui qui ouvre la connexion vers celui qui la reçoit. Une
 // extrémité est une machine (Src, Dst) ou une adresse extérieure (…IP).
 type Edge struct {
-	Src   int64  `json:"src,omitempty"`
-	SrcIP string `json:"srcIP,omitempty"`
-	Dst   int64  `json:"dst,omitempty"`
-	DstIP string `json:"dstIP,omitempty"`
-	Conns int64  `json:"conns"`
-	Fails int64  `json:"fails"`
-	Out   int64  `json:"out"`  // octets de Src vers Dst
-	Back  int64  `json:"back"` // octets de Dst vers Src
-	Ports []Port `json:"ports"`
+	Src     int64  `json:"src,omitempty"`
+	SrcIP   string `json:"srcIP,omitempty"`
+	Dst     int64  `json:"dst,omitempty"`
+	DstIP   string `json:"dstIP,omitempty"`
+	SrcName *Name  `json:"srcName,omitempty"`
+	DstName *Name  `json:"dstName,omitempty"`
+	Conns   int64  `json:"conns"`
+	Fails   int64  `json:"fails"`
+	Out     int64  `json:"out"`  // octets de Src vers Dst
+	Back    int64  `json:"back"` // octets de Dst vers Src
+	Ports   []Port `json:"ports"`
 }
 
 func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
@@ -196,6 +198,7 @@ func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
 		return nil, err
 	}
 	out := make([]*Edge, 0, len(views))
+	var ips []string
 	for k, two := range views {
 		// Entre deux machines suivies, chacune raconte le même échange : on
 		// garde un seul récit, celui de l'appelant (qui voit aussi les échecs)
@@ -219,6 +222,16 @@ func (s *Store) Graph(ctx context.Context, from, to int64) ([]*Edge, error) {
 			e.Ports = e.Ports[:50]
 		}
 		out = append(out, &e)
+		if ip := k.srcIP + k.dstIP; ip != "" { // une seule extrémité peut être extérieure
+			ips = append(ips, ip)
+		}
+	}
+	names, err := s.names(ctx, ips)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range out {
+		e.SrcName, e.DstName = names[e.SrcIP], names[e.DstIP]
 	}
 	slices.SortFunc(out, func(a, b *Edge) int {
 		return cmpOr(b.Out+b.Back-a.Out-a.Back, b.Conns-a.Conns, a.Src-b.Src, a.Dst-b.Dst, int64(strings.Compare(a.SrcIP+a.DstIP, b.SrcIP+b.DstIP)))
@@ -352,7 +365,8 @@ type Conn struct {
 	LPort    int    `json:"lport"`
 	RAddr    string `json:"raddr"`
 	RPort    int    `json:"rport"`
-	Peer     int64  `json:"peer"` // machine distante, si elle est suivie
+	Peer     int64  `json:"peer"`           // machine distante, si elle est suivie
+	Name     *Name  `json:"name,omitempty"` // sinon, son nom DNS s'il est connu
 	PID      int64  `json:"pid"`
 	Proc     int64  `json:"proc"`
 	Comm     string `json:"comm"`
@@ -394,7 +408,10 @@ func (s *Store) conns(ctx context.Context, res *resolver, q string, args ...any)
 		c.fix(res)
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.nameConns(ctx, out)
 }
 
 // Filter choisit les lignes d'une liste ; les champs vides n'excluent rien.
@@ -467,7 +484,7 @@ func (s *Store) Conns(ctx context.Context, f Filter) (n int64, out []Conn, err e
 		return
 	}
 	w, a := f.where()
-	lw, la := like(f.Q, "raddr", "laddr", "comm", "proto", "rport", "lport", "pid")
+	lw, la := like(f.Q, "raddr", "(SELECT name FROM names WHERE addr=raddr)", "laddr", "comm", "proto", "rport", "lport", "pid")
 	w, a = w+lw, append(a, la...)
 	switch f.Kind {
 	case "in":
