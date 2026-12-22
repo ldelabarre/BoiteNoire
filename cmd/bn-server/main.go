@@ -51,6 +51,9 @@ func main() {
 	plain := flag.Bool("http", os.Getenv("BN_HTTP") == "1", "sert en HTTP, derrière un relais qui chiffre (BN_HTTP=1)")
 	keep := flag.Duration("keep", duration("BN_KEEP", 30*24*time.Hour), "durée de conservation (BN_KEEP, par exemple 720h)")
 	dns := flag.Bool("dns", os.Getenv("BN_DNS") != "0", "cherche le nom DNS des adresses extérieures (BN_DNS=0 pour ne pas le faire)")
+	aiURL := flag.String("ai-url", os.Getenv("BN_AI_URL"), "adresse d'un serveur llama.cpp qui rédige des règles Sigma, par exemple http://127.0.0.1:8080 (BN_AI_URL)")
+	aiModel := flag.String("ai-model", os.Getenv("BN_AI_MODEL"), "nom du modèle (BN_AI_MODEL)")
+	aiWait := flag.Duration("ai-timeout", duration("BN_AI_TIMEOUT", 10*time.Minute), "temps laissé au modèle pour une règle (BN_AI_TIMEOUT)")
 	v := flag.Bool("version", false, "affiche la version")
 	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
 	flag.Parse()
@@ -64,12 +67,17 @@ func main() {
 	if *keep < time.Hour {
 		log.Fatal("-keep : une heure au minimum")
 	}
+	// Une erreur ici ne prive que de l'IA : la collecte passe d'abord.
+	ai, err := server.NewAI(*aiURL, *aiModel, os.Getenv("BN_AI_KEY"), *aiWait)
+	if err != nil {
+		log.Printf("BN_AI_URL : %v ; les règles Sigma ne pourront pas être rédigées par l'IA", err)
+	}
 	st, err := server.OpenStore(*data)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer st.Close()
-	if err := run(st, *data, *addr, *cert, *key, *plain, *dns, *keep); err != nil {
+	if err := run(st, *data, *addr, *cert, *key, *plain, *dns, *keep, ai); err != nil {
 		st.Close()
 		log.Fatal(err)
 	}
@@ -94,14 +102,14 @@ func duration(k string, def time.Duration) time.Duration {
 	return d
 }
 
-func run(st *server.Store, data, addr, cert, key string, plain, dns bool, keep time.Duration) error {
+func run(st *server.Store, data, addr, cert, key string, plain, dns bool, keep time.Duration, ai *server.AI) error {
 	own := cert == "" && !plain
 	if own {
 		cert, key = filepath.Join(data, "cert.pem"), filepath.Join(data, "key.pem")
 	}
 	switch a := flag.Args(); {
 	case len(a) == 0 || len(a) == 1 && a[0] == "serve":
-		return serve(st, addr, cert, key, plain, own, dns, keep)
+		return serve(st, addr, cert, key, plain, own, dns, keep, ai)
 	case len(a) == 3 && a[0] == "agent" && (a[1] == "add" || a[1] == "token"):
 		f := st.AddHost
 		if a[1] == "token" {
@@ -142,7 +150,7 @@ func run(st *server.Store, data, addr, cert, key string, plain, dns bool, keep t
 	return nil
 }
 
-func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep time.Duration) error {
+func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep time.Duration, ai *server.AI) error {
 	if !st.HasPassword() {
 		p := rand.Text()[:16]
 		if err := st.SetPassword(p); err != nil {
@@ -150,7 +158,7 @@ func serve(st *server.Store, addr, cert, key string, plain, own, dns bool, keep 
 		}
 		log.Printf("mot de passe de l'interface, affiché cette seule fois : %s", p)
 	}
-	h := &server.Server{Store: st, Version: version, Secure: !plain}
+	h := &server.Server{Store: st, Version: version, Secure: !plain, AI: ai}
 	srv := &http.Server{Addr: addr, Handler: h.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 2 * time.Minute, IdleTimeout: 2 * time.Minute,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

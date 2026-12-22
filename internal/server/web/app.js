@@ -55,7 +55,7 @@ async function answer(r) {
 
 // ---- état : tout est dans l'adresse, pour les liens et le bouton Précédent ----
 const RANGES = [['15m', '15 min', 9e5], ['1h', '1 h', 36e5], ['6h', '6 h', 216e5], ['24h', '24 h', 864e5], ['7d', '7 j', 6048e5]];
-let st = {}, hosts = [], skewNow = 0, timer, ctl, lastView = '';
+let st = {}, hosts = [], ai = '', skewNow = 0, timer, ctl, lastView = '';
 function read() {
   const [path, q] = location.hash.slice(1).split('?');
   const p = Object.fromEntries(new URLSearchParams(q || ''));
@@ -70,7 +70,7 @@ function link(c) {
   for (const k in q) if (q[k] === '' || q[k] == null) delete q[k];
   return '#/' + view + (id && view === 'machine' ? '/' + id : '') + '?' + new URLSearchParams(q);
 }
-const clean = { q: '', kind: '', tab: '', peer: '', peerIP: '', proc: '', ph: '', rule: '', level: '', sh: '' };
+const clean = { q: '', kind: '', tab: '', peer: '', peerIP: '', proc: '', ph: '', gen: '', rule: '', level: '', sh: '' };
 const go = (c, replace) => { const l = link(c); replace ? location.replace(l) : location.hash = l; };
 function win() {
   if (st.from) return [+st.from, +st.to];
@@ -126,18 +126,20 @@ async function render(auto) {
   tip();
   try {
     const x = await api('hosts', {}, signal);
-    hosts = x.hosts; skewNow = x.now - Date.now();
+    hosts = x.hosts; ai = x.ai || ''; skewNow = x.now - Date.now();
     const [from, to] = win();
     const view = { machine: machineView, recherche: searchView, sigma: sigmaView }[st.view] || mapView;
     // Un rafraîchissement ne touche pas à ce que la personne est en train de saisir.
     const main = await view(from, to, signal);
     if (signal.aborted) return;
-    const f = document.activeElement, keep = f?.dataset?.keep, pos = f?.selectionStart, top = scrollY;
+    const f = document.activeElement, keep = f?.dataset?.keep, pos = f?.selectionStart, y = scrollY;
     if (!(auto && f?.type === 'datetime-local')) {
-      $('#app').replaceChildren(header(from, to), h('main', {}, main));
+      // Le panneau de droite reste en place : on y lit, on y écrit peut-être.
+      const top = header(from, to), body = h('main', {}, main);
+      if ($('#app > main')) { $('#app > header').replaceWith(top); $('#app > main').replaceWith(body); } else $('#app').replaceChildren(top, body);
       if (keep) { const n = $(`[data-keep="${keep}"]`); n?.focus(); n?.setSelectionRange?.(pos, pos); }
       const key = st.view + st.id;
-      scrollTo(0, key === lastView ? top : 0);
+      scrollTo(0, key === lastView ? y : 0);
       lastView = key;
       main.after?.();
     }
@@ -478,7 +480,7 @@ async function list(path, params, cols, row, kinds, hint, signal) {
   return h('div', {}, filters(kinds, hint, r.total, r.max),
     r.total ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, cols.filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', ''))))), body)) : h('div', { class: 'empty' }, 'Rien sur cette période.'), more);
 }
-const opener = (host, id) => ({ class: 'click', tabindex: 0, onclick: () => getSelection().isCollapsed && go({ ph: host, proc: id }), onkeydown: e => { if (e.key === 'Enter') go({ ph: host, proc: id }); } });
+const opener = (host, id) => ({ class: 'click', tabindex: 0, onclick: () => getSelection().isCollapsed && go({ ph: host, proc: id, gen: '' }), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) go({ ph: host, proc: id, gen: '' }); } });
 function result(p) {
   if (p.oom) return h('span', { class: 'bad' }, 'tué, mémoire épuisée');
   if (!p.end) return h('span', { class: 'muted' }, 'en cours');
@@ -531,6 +533,7 @@ async function searchView(from, to, signal) {
 async function drawer(signal) {
   if (st.rule && !st.proc) return ruleDrawer(signal);
   if (!st.proc) { $('.drawer')?.remove(); return; }
+  if (st.gen) return draftDrawer();
   const host = +st.ph, close = () => go({ proc: '', ph: '' });
   let body;
   try {
@@ -539,10 +542,16 @@ async function drawer(signal) {
     body = [h('h2', {}, p.comm + ' '), h('div', { class: 'muted' }, hostName(host) + ' · PID ' + p.pid), h('pre', { class: 'mono' }, p.cmd || '[' + p.comm + ']'),
       h('dl', {}, [['Exécutable', p.exe], ['Utilisateur', p.user + (p.login && p.login !== p.user ? ', session ouverte par ' + p.login : '')], ['Service', p.unit], ['Début', stamp(p.start)], ['Fin', p.end ? stamp(p.end) : '—'], ['Durée', p.end ? dur(p.end - p.start) : dur(Math.max(0, Date.now() + skewNow - p.start))], ['Résultat', result(p)], !p.exec && ['Origine', 'copie (fork) de son parent, sans programme propre']]
         .filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-      h('div', { class: 'act' }, h('button', { onclick: () => go({ view: 'machine', id: host, ...clean, from: p.start - 60000, to: Math.max(p.start + 60000, Math.min(p.end || p.start + 6e5, p.start + 36e5) + 60000) }) }, 'Voir la machine à ce moment')),
+      h('div', { class: 'act' }, h('button', { onclick: () => go({ view: 'machine', id: host, ...clean, from: p.start - 60000, to: Math.max(p.start + 60000, Math.min(p.end || p.start + 6e5, p.start + 36e5) + 60000) }) }, 'Voir la machine à ce moment'),
+        ai && p.exec && [' ', h('button', { onclick: () => newDraft({ host, proc: p.id, conn: 0 }, [p.cmd || p.comm]) }, 'Générer une règle Sigma')]),
       d.ancestors.length > 0 && [h('h3', {}, 'Lancé par'), d.ancestors.map(one)],
       d.children.length > 0 && [h('h3', {}, 'A lancé' + (d.children.length === 200 ? ' (200 derniers)' : '')), d.children.map(one)],
-      d.conns.length > 0 && [h('h3', {}, 'Connexions' + (d.conns.length === 200 ? ' (200 dernières)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, connCols(false).filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.conns.map(c => connRow(false)({ ...c, proc: 0 }))))]];
+      d.conns.length > 0 && [h('h3', {}, 'Connexions' + (d.conns.length === 200 ? ' (200 dernières)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, [ai && 'Règle Sigma', ...connCols(false)].filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.conns.map(c => {
+        const tr = connRow(false)({ ...c, proc: 0 });
+        if (ai) tr.prepend(h('td', {}, h('button', { 'aria-label': 'Générer une règle Sigma pour cette connexion', onclick: () => newDraft({ host, proc: p.id, conn: c.id },
+          [(c.in ? 'Connexion reçue de ' : 'Connexion émise vers ') + ap(c.raddr, c.rport) + (c.in ? ' sur le port ' + c.lport : '') + ' (' + c.proto + '), par ' + (c.comm || 'un programme inconnu'), p.cmd || p.comm]) }, 'Générer')));
+        return tr;
+      })))]];
   } catch (e) {
     if (e.name === 'AbortError') return;
     body = [h('p', { class: 'muted' }, 'Ce processus n’est pas dans les données : ' + e.message)];
@@ -555,6 +564,124 @@ function showDrawer(id, label, close, body) {
   old ? old.replaceWith(el) : $('#app').append(el);
   el.scrollTop = top;
 }
+
+// ---- rédaction d'une règle par l'IA ----
+// Le brouillon vit ici, pas dans l'adresse : fermer le panneau ne le perd pas.
+let dr = null;
+const draftId = o => o.host + '/' + o.proc + '/' + o.conn;
+async function newDraft(origin, lines) {
+  const same = dr && draftId(dr.origin) === draftId(origin);
+  if (!same) {
+    if (dr?.state === 'ready' && dr.edited && !confirm('Abandonner le brouillon en cours, « ' + draftTitle(dr.text) + ' » ?')) return;
+    dr = { origin, lines, state: 'idle' };
+  }
+  go({ gen: origin.conn || 'p' });
+  if (dr.state === 'idle' || dr.state === 'error') startDraft(dr);
+}
+const draftTitle = t => (/^title: *(.*)$/m.exec(t)?.[1] || 'sans titre').replace(/^(['"])(.*)\1$/, '$2');
+async function startDraft(d) {
+  Object.assign(d, { state: 'running', since: Date.now(), error: '', check: null, edited: false, id: '' });
+  paintDraft();
+  try {
+    const { id } = await send('sigma/draft', d.origin);
+    if (d !== dr || d.state !== 'running') return send('sigma/draft/cancel', { id });
+    d.id = id;
+    for (let missed = 0; d === dr && d.state === 'running' && d.id === id;) {
+      await new Promise(ok => setTimeout(ok, 1000));
+      let x;
+      // Une coupure passagère du réseau n'arrête pas la rédaction.
+      try { x = await api('sigma/draft', { id }); missed = 0; } catch (e) { if (e.name === 'AbortError' || ++missed > 10) throw e; continue; }
+      if (d.state !== 'running' || d.id !== id || !x.done) continue;
+      if (x.error) throw new Error(x.error);
+      d.state = 'ready'; d.text = x.source;
+      paintDraft();
+      checkDraft(d);
+    }
+  } catch (e) {
+    d.state = 'error'; d.error = e.name === 'AbortError' ? 'Session expirée.' : e.message;
+    paintDraft();
+  }
+}
+function stopDraft(d) {
+  if (d.id) send('sigma/draft/cancel', { id: d.id }).catch(() => { });
+  d.state = 'idle';
+  go({ gen: '' });
+}
+async function checkDraft(d) {
+  d.ctl?.abort();
+  const { signal } = d.ctl = new AbortController(), [from, to] = win().map(Math.round);
+  d.check = null;
+  paintCheck();
+  try {
+    const c = await answer(await fetch('/api/sigma/check', { method: 'POST', signal, body: JSON.stringify({ ...d.origin, source: d.text, from, to }) }));
+    if (!signal.aborted) d.check = { ...c, from, to };
+  } catch (e) { if (e.name === 'AbortError') return; d.check = { failed: e.message }; }
+  paintCheck();
+}
+async function saveDraft(d) {
+  d.saving = true; d.saveError = '';
+  paintCheck();
+  try {
+    const { id } = await send('sigma/save', { source: d.text });
+    if (d === dr) dr = null;
+    go({ view: 'sigma', ...clean, sh: d.origin.host, rule: id });
+  } catch (e) { d.saving = false; if (e.name !== 'AbortError') d.saveError = e.message; paintCheck(); }
+}
+function download(name, text) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/yaml' })), download: (name.normalize('NFD').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 80) || 'regle') + '.yml' });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+function draftDrawer() {
+  const id = 'gen' + st.ph + '/' + st.proc + '/' + st.gen;
+  if ($('.drawer')?.dataset.id !== id) { showDrawer(id, 'Nouvelle règle Sigma', () => go({ gen: '' }), h('div', { id: 'draft' })); paintDraft(); }
+}
+const draftShown = () => dr && $('#draft') && +st.ph === dr.origin.host && +st.proc === dr.origin.proc && st.gen === String(dr.origin.conn || 'p');
+function paintDraft() {
+  const box = $('#draft'), d = dr;
+  if (!box) return;
+  const title = h('h2', {}, 'Nouvelle règle Sigma');
+  // Adresse rouverte après un rechargement : rien ne part sans un clic.
+  if (!draftShown() || d.state === 'idle') return box.replaceChildren(title, h('p', { class: 'muted' }, 'Pas de brouillon en cours pour cette ligne.'), h('button', { onclick: () => go({ gen: '' }) }, 'Revenir au détail'));
+  const from = [h('h3', {}, 'Ligne de départ, sur ' + hostName(d.origin.host)), h('pre', { class: 'mono' }, d.lines.join('\n'))];
+  if (d.state === 'running') {
+    const age = h('span', { class: 'muted' }), tick = () => { age.textContent = dur(Math.floor((Date.now() - d.since) / 1000) * 1000 || 0).replace(/^0 ms$/, '0 s').replace(/,\d/, ''); if (age.isConnected && d.state === 'running') setTimeout(tick, 1000); };
+    box.replaceChildren(title, ...from, h('p', { role: 'status' }, ai + ' rédige la règle… ', age), h('p', { class: 'muted' }, 'Cela peut prendre plusieurs minutes sans carte graphique. Vous pouvez fermer ce panneau et revenir par le même bouton.'),
+      h('button', { onclick: () => stopDraft(d) }, 'Annuler'));
+    return tick();
+  }
+  if (d.state === 'error') return box.replaceChildren(title, ...from, h('div', { class: 'warn', role: 'alert' }, 'La règle n’a pas pu être rédigée : ' + d.error + (/[.!?]$/.test(d.error) ? '' : '.')), h('button', { class: 'primary', onclick: () => startDraft(d) }, 'Réessayer'));
+  const area = h('textarea', { class: 'mono', spellcheck: 'false', 'aria-label': 'Règle, au format YAML', rows: Math.min(Math.max(d.text.split('\n').length + 1, 14), 34), value: d.text, oninput: () => {
+    d.text = area.value; d.edited = true; d.check = null; d.ctl?.abort(); d.saveError = '';
+    paintCheck();
+    clearTimeout(d.typing); d.typing = setTimeout(() => d === dr && checkDraft(d), 700);
+  } });
+  box.replaceChildren(title, h('p', { class: 'muted' }, 'Brouillon rédigé par ' + ai + ', à relire et à corriger. Rien n’est enregistré pour l’instant.'), ...from, h('h3', {}, 'Règle'), area, h('div', { id: 'check', role: 'status' }));
+  paintCheck();
+}
+function paintCheck() {
+  const box = $('#check'), d = dr;
+  if (!box || !draftShown() || d.state !== 'ready') return;
+  const c = d.check, bad = t => h('div', { class: 'warn' }, t);
+  let out;
+  if (!c) out = h('p', { class: 'muted' }, 'Contrôle en cours…');
+  else if (c.failed) out = bad('Le contrôle a échoué : ' + c.failed);
+  else if (c.error) out = bad('Règle invalide : ' + c.error);
+  else if (c.support === 'none') out = bad('Règle valide, mais non applicable ici : ' + c.reason + '.');
+  else {
+    const l = c.procs || c.conns || [], conn = !!c.conns, period = 'sur ' + hostName(d.origin.host) + ', du ' + stamp(c.from) + ' au ' + stamp(c.to);
+    out = [c.match ? h('p', {}, '✓ Règle valide, qui détecte la ligne de départ.') : bad('Règle valide, mais elle ne détecte pas la ligne de départ.'),
+      c.missing?.length > 0 && bad('Champs non collectés : ' + c.missing.join(', ') + '. La règle peut manquer des cas.'),
+      h('p', {}, c.others < 0 ? 'Trop de données pour compter ses autres résultats : choisissez une période plus courte.' : c.others ? ['Elle détecte aussi ', h('b', {}, plural(c.others, 'autre événement', 'autres événements')), ' ' + period + (c.others > l.length ? ', dont :' : ' :')] : 'Aucun autre événement détecté ' + period + '.'),
+      l.length > 0 && h('ul', { class: 'mono' }, l.map(x => h('li', {}, conn ? (x.in ? '← ' : '→ ') + ap(x.raddr, x.rport) + ' ' + x.comm : cutText(x.cmd || x.comm, 200))))];
+  }
+  const ok = c && !c.failed && !c.error, sure = ok && c.match && c.support !== 'none';
+  box.replaceChildren(...[out].flat().filter(Boolean), ...(d.saveError ? [bad('Pas enregistrée : ' + d.saveError)] : []),
+    h('div', { class: 'act' }, h('button', { class: sure && 'primary', disabled: !ok || d.saving, onclick: () => saveDraft(d) }, ok && !sure ? 'Enregistrer quand même' : 'Enregistrer la règle'), ' ',
+      h('button', { onclick: () => download(draftTitle(d.text), d.text) }, 'Télécharger (.yml)'), ' ',
+      h('button', { disabled: d.saving, onclick: () => (!d.edited || confirm('Remplacer le brouillon et vos corrections ?')) && startDraft(d) }, 'Générer à nouveau')));
+}
+const cutText = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
 
 // ---- règles Sigma ----
 const LEVELS = [['informational', 'Info'], ['low', 'Faible'], ['medium', 'Moyenne'], ['high', 'Élevée'], ['critical', 'Critique']];
@@ -571,7 +698,7 @@ async function sigmaDo(what, f) {
 const usable = r => r.support !== 'none';
 function shownRules() {
   const words = (st.q || '').toLowerCase().split(/\s+/).filter(Boolean), min = LEVELS.findIndex(l => l[0] === st.level);
-  return sg.rules.filter(r => levelRank(r) >= min && words.every(w => [r.title, r.description, r.uid, ...(r.tags || [])].join(' ').toLowerCase().includes(w)));
+  return sg.rules.filter(r => levelRank(r) >= min && (st.kind !== 'made' || r.made) && words.every(w => [r.title, r.description, r.uid, ...(r.tags || [])].join(' ').toLowerCase().includes(w)));
 }
 function runRules(rules) {
   const host = +$('#sigma-host').value, [from, to] = win().map(Math.round);
@@ -624,10 +751,11 @@ function ruleList(shown, runnable) {
   return h('div', {}, h('div', { class: 'filters' },
     h('input', { type: 'search', 'data-keep': 'q', placeholder: hint, 'aria-label': hint, value: st.q || '', oninput: e => { clearTimeout(typing); const v = e.target.value; typing = setTimeout(() => go({ q: v }, true), 300); } }),
     h('select', { 'aria-label': 'Gravité', 'data-keep': 'level', onchange: e => go({ level: e.target.value }) }, [['', 'Toutes les gravités'], ['low', 'Faible et plus'], ['medium', 'Moyenne et plus'], ['high', 'Élevée et plus'], ['critical', 'Critique']].map(([k, n]) => h('option', { value: k, selected: k === (st.level || '') }, n))),
+    (st.kind === 'made' || sg.rules.some(r => r.made)) && h('select', { 'aria-label': 'Origine', 'data-keep': 'made', onchange: e => go({ kind: e.target.value }) }, [['', 'Toutes origines'], ['made', 'Créées ici']].map(([k, n]) => h('option', { value: k, selected: k === (st.kind || '') }, n))),
     h('span', { class: 'muted' }, plural(shown.length, 'règle') + ', ' + plural(runnable.length, 'applicable')),
     h('button', { class: 'end', disabled: !!sg.busy || !shown.length, onclick: () => confirm('Supprimer ' + plural(shown.length, 'règle') + ' du serveur ?') && deleteRules(shown) }, 'Supprimer ces règles')),
     shown.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Gravité', 'Règle', 'Source', 'État', ''].map(c => h('th', {}, c)))),
-      h('tbody', {}, shown.map(r => h('tr', open(r), h('td', {}, badge(r)), h('td', { class: 'rule' }, r.title, h('div', { class: 'muted' }, r.description)), h('td', { class: 'nw' }, r.source), h('td', { class: 'state' }, support(r)),
+      h('tbody', {}, shown.map(r => h('tr', open(r), h('td', {}, badge(r)), h('td', { class: 'rule' }, r.title, r.made && [' ', h('span', { class: 'level', title: 'Créée ici avec ' + r.made }, 'Créée ici')], h('div', { class: 'muted' }, r.description)), h('td', { class: 'nw' }, r.source), h('td', { class: 'state' }, support(r)),
         h('td', {}, usable(r) && h('button', { disabled: !!sg.busy, 'aria-label': 'Exécuter ' + r.title, onclick: e => { e.stopPropagation(); runRules([r]); } }, 'Exécuter'))))))) : h('div', { class: 'empty' }, 'Aucune règle ne correspond à ce filtre.'));
 }
 function runResult() {
@@ -654,13 +782,13 @@ async function ruleDrawer(signal) {
     const list = (n, l, f = x => x) => l?.length > 0 && [n, l.map(x => h('div', {}, f(x)))];
     const url = x => /^https?:\/\//.test(x) ? h('a', { href: x, target: '_blank', rel: 'noopener noreferrer' }, x) : x;
     body = [h('h2', {}, r.title), h('p', {}, badge(r)), h('p', {}, r.description),
-      h('dl', {}, [['État', support(r)], ['Source', r.source], ['Auteur', r.author], ['Licence', r.license], ['Maturité', r.status], list('Étiquettes', r.tags), list('Fausses alertes', r.falsePositives), list('Références', r.references, url), ['Importée', stamp(r.imported)]]
+      h('dl', {}, [['État', support(r)], ['Source', r.source], ['Auteur', r.author], ['Licence', r.license], ['Maturité', r.status], list('Étiquettes', r.tags), list('Fausses alertes', r.falsePositives), list('Références', r.references, url), r.made ? ['Créée ici', 'le ' + stamp(r.imported) + ', avec ' + r.made] : ['Importée', stamp(r.imported)]]
         .filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
-      h('div', { class: 'act' }, usable(r) && h('button', { class: 'primary', disabled: !!sg.busy, onclick: () => runRules([r]) }, 'Exécuter cette règle'), ' ', h('button', { disabled: !!sg.busy, onclick: () => deleteRules([r]) }, 'Supprimer')),
+      h('div', { class: 'act' }, usable(r) && h('button', { class: 'primary', disabled: !!sg.busy, onclick: () => runRules([r]) }, 'Exécuter cette règle'), ' ', h('button', { onclick: () => download(r.title, source) }, 'Télécharger (.yml)'), ' ', h('button', { disabled: !!sg.busy, onclick: () => deleteRules([r]) }, 'Supprimer')),
       h('pre', { class: 'mono' }, source)];
   }
   showDrawer(st.rule, 'Détail de la règle', close, body);
 }
-addEventListener('keydown', e => { if (e.key === 'Escape' && (st.proc || st.rule)) go(st.proc ? { proc: '', ph: '' } : { rule: '' }); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && (st.proc || st.rule)) go(st.gen ? { gen: '' } : st.proc ? { proc: '', ph: '' } : { rule: '' }); });
 addEventListener('hashchange', () => render());
 render();

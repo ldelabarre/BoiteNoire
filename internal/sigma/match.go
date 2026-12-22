@@ -136,6 +136,17 @@ func init() {
 	}
 }
 
+// Fields donne les champs remplis de l'événement, sous leur nom Sigma.
+func (e *Event) Fields(k Kind) map[string]string {
+	m := map[string]string{}
+	for name, f := range fields[k] {
+		if v := e.vals[f].raw; v != "" {
+			m[name] = v
+		}
+	}
+	return m
+}
+
 func (e *Event) set(f int, v string) { e.vals[f] = value{v, strings.ToLower(v)} }
 
 // Proc décrit un programme lancé, et son parent s'il est connu.

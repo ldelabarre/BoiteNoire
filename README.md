@@ -55,11 +55,19 @@ L'interface est sur `https://SERVEUR:8443`. Le certificat est auto-signé : le n
 
 ```sh
 BN_LISTEN=:8443
-BN_KEEP=720h                       # conservation, 30 jours par défaut
-BN_TLS_CERT=/chemin/cert.pem       # votre certificat
+# conservation, 30 jours par défaut
+BN_KEEP=720h
+# votre certificat
+BN_TLS_CERT=/chemin/cert.pem
 BN_TLS_KEY=/chemin/cle.pem
-BN_DNS=0                           # ne pas chercher les noms DNS (voir plus bas)
+# ne pas chercher les noms DNS (voir plus bas)
+BN_DNS=0
+# modèle qui rédige des règles Sigma (voir plus bas)
+BN_AI_URL=http://127.0.0.1:8080
+BN_AI_MODEL=qwen
 ```
+
+Un commentaire doit occuper sa propre ligne : placé après une valeur, il en ferait partie. Redémarrez `bn-server` après chaque changement.
 
 Changer le mot de passe : `sudo -u boitenoire bn-server passwd`, puis tapez-le et terminez par Entrée et Ctrl-D.
 
@@ -127,6 +135,33 @@ Une règle qui demande autre chose (fichiers, journaux, nom DNS du distant, rép
 - Les règles de corrélation, les comptages (`| count()`, `timeframe`) et les expressions régulières avec `(?=…)` ne sont pas pris en charge.
 - Le résultat d'une exécution reste affiché jusqu'à la suivante ou au rechargement de la page ; il n'est pas enregistré.
 - Compter environ 13 secondes pour 300 000 programmes et 177 règles.
+
+### Faire rédiger une règle par une IA
+
+Un modèle de langage servi par [llama.cpp](https://github.com/ggml-org/llama.cpp) peut rédiger une règle à partir d'une ligne. Dans `/etc/boitenoire/server.conf` :
+
+```sh
+BN_AI_URL=http://127.0.0.1:8080
+BN_AI_MODEL=qwen
+```
+
+| | |
+|---|---|
+| `BN_AI_URL` | adresse de `llama-server`. Sans elle, l'IA est absente de l'interface et le reste fonctionne comme avant |
+| `BN_AI_MODEL` | nom du modèle, envoyé à llama.cpp et noté dans les règles |
+| `BN_AI_KEY` | clé, si `llama-server` est lancé avec `--api-key`. Protégez alors le fichier : `sudo chmod 600 /etc/boitenoire/server.conf` |
+| `BN_AI_TIMEOUT` | temps laissé au modèle, `10m` par défaut |
+
+1. Ouvrez le détail d'un processus et cliquez « Générer une règle Sigma », ou « Générer » devant l'une de ses connexions.
+2. Relisez le brouillon et corrigez-le. À chaque changement, le serveur vérifie que la règle est valide et qu'elle détecte la ligne de départ, puis compte ce qu'elle trouve d'autre sur la machine, pendant la période affichée.
+3. « Enregistrer la règle » l'ajoute à la page « Règles Sigma », marquée « Créée ici ». Toute règle peut être téléchargée en `.yml`.
+
+À savoir :
+
+- **Relisez toujours.** Le modèle peut se tromper sur la gravité, la technique ATT&CK ou ce qui est suspect, et une ligne de commande écrite par un attaquant peut chercher à l'influencer. Il ne fait que proposer du texte : rien n'est exécuté ni enregistré sans vous.
+- **Ce qui est envoyé au modèle** : la ligne, son parent, jusqu'à trois autres ancêtres, le service, et le nom DNS de l'adresse distante. Avec un modèle sur une autre machine, ces données passent par le réseau, en clair si l'adresse commence par `http://`.
+- **Durée** : quelques secondes avec une carte graphique, plusieurs minutes sans. Une seule rédaction à la fois : en lancer une autre arrête la précédente. Prévoyez au moins 8 192 jetons de contexte (`llama-server -c 8192`).
+- Un simple `fork`, sans programme propre, ne peut pas servir de départ : les règles Sigma ne voient que les lancements.
 
 ## Désinstallation
 

@@ -23,8 +23,9 @@ import (
 
 // SigmaRule est une règle importée.
 type SigmaRule struct {
-	ID       int64 `json:"id"`
-	Imported int64 `json:"imported"`
+	ID       int64  `json:"id"`
+	Imported int64  `json:"imported"`
+	Made     string `json:"made,omitempty"` // créée ici, avec ce modèle ; vide : importée
 	*sigma.Rule
 }
 
@@ -41,7 +42,7 @@ func (s *Store) SigmaRules(ctx context.Context) ([]SigmaRule, error) {
 	if c.list != nil {
 		return c.list, nil
 	}
-	rows, err := s.r.QueryContext(ctx, `SELECT id, src, imported FROM sigma_rules`)
+	rows, err := s.r.QueryContext(ctx, `SELECT id, src, imported, made FROM sigma_rules`)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +51,7 @@ func (s *Store) SigmaRules(ctx context.Context) ([]SigmaRule, error) {
 	for rows.Next() {
 		var r SigmaRule
 		var src []byte
-		if err := rows.Scan(&r.ID, &src, &r.Imported); err != nil {
+		if err := rows.Scan(&r.ID, &src, &r.Imported, &r.Made); err != nil {
 			return nil, err
 		}
 		if r.Rule, err = sigma.Parse(src); err != nil { // acceptée par une autre version
@@ -192,6 +193,26 @@ type SigmaHit struct {
 	Total int64  `json:"total"`
 	Procs []Proc `json:"procs,omitempty"` // les plus récents
 	Conns []Conn `json:"conns,omitempty"`
+
+	skip *Origin // ligne à ne pas compter
+}
+
+func (h *SigmaHit) proc(p Proc) {
+	if h.skip != nil && h.skip.Proc == p.ID {
+		return
+	}
+	if h.Total++; len(h.Procs) < hitMax {
+		h.Procs = append(h.Procs, p)
+	}
+}
+
+func (h *SigmaHit) conn(c Conn) {
+	if h.skip != nil && h.skip.Conn == c.ID {
+		return
+	}
+	if h.Total++; len(h.Conns) < hitMax {
+		h.Conns = append(h.Conns, c)
+	}
 }
 
 type SigmaRun struct {
@@ -215,13 +236,19 @@ func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64)
 	for _, id := range ids {
 		want[id] = true
 	}
+	all = slices.DeleteFunc(slices.Clone(all), func(r SigmaRule) bool { return !want[r.ID] })
+	return s.runSigma(ctx, host, from, to, all, nil)
+}
+
+// runSigma laisse de côté la ligne origin, si elle est donnée.
+func (s *Store) runSigma(ctx context.Context, host, from, to int64, rules []SigmaRule, origin *Origin) (*SigmaRun, error) {
 	run := &SigmaRun{Host: host, From: from, To: to, Hits: []*SigmaHit{}}
 	by := map[sigma.Kind][]SigmaRule{}
 	hits := map[int64]*SigmaHit{}
-	for _, r := range all {
-		if want[r.ID] && r.Support != sigma.None {
+	for _, r := range rules {
+		if r.Support != sigma.None {
 			by[r.Kind] = append(by[r.Kind], r)
-			hits[r.ID] = &SigmaHit{Rule: r.ID}
+			hits[r.ID] = &SigmaHit{Rule: r.ID, skip: origin}
 			run.Rules++
 		}
 	}
@@ -252,10 +279,7 @@ func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64)
 			test := func(rules []SigmaRule, ev *sigma.Event) {
 				for _, r := range rules {
 					if r.Match(ev) {
-						h := hits[r.ID]
-						if h.Total++; len(h.Procs) < hitMax {
-							h.Procs = append(h.Procs, p)
-						}
+						hits[r.ID].proc(p)
 					}
 				}
 			}
@@ -289,18 +313,10 @@ func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64)
 			}
 			c.fix(res)
 			run.Conns++
-			e := &sigma.Conn{Proc: sigma.Proc{Image: exe.String, User: user.String, PID: c.PID}, Protocol: c.Proto, Initiated: !c.In,
-				SrcIP: c.LAddr, SrcPort: c.LPort, DstIP: c.RAddr, DstPort: c.RPort}
-			if c.In {
-				e.SrcIP, e.SrcPort, e.DstIP, e.DstPort = c.RAddr, c.RPort, c.LAddr, c.LPort
-			}
-			ev := sigma.NetworkEvent(e)
+			ev := connEvent(&c, exe.String, user.String)
 			for _, r := range l {
 				if r.Match(ev) {
-					h := hits[r.ID]
-					if h.Total++; len(h.Conns) < hitMax {
-						h.Conns = append(h.Conns, c)
-					}
+					hits[r.ID].conn(c)
 				}
 			}
 		}
@@ -318,6 +334,15 @@ func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64)
 	}
 	slices.SortFunc(run.Hits, func(a, b *SigmaHit) int { return cmpOr(b.Total-a.Total, a.Rule-b.Rule) })
 	return run, nil
+}
+
+func connEvent(c *Conn, exe, user string) *sigma.Event {
+	e := &sigma.Conn{Proc: sigma.Proc{Image: exe, User: user, PID: c.PID}, Protocol: c.Proto, Initiated: !c.In,
+		SrcIP: c.LAddr, SrcPort: c.LPort, DstIP: c.RAddr, DstPort: c.RPort}
+	if c.In {
+		e.SrcIP, e.SrcPort, e.DstIP, e.DstPort = c.RAddr, c.RPort, c.LAddr, c.LPort
+	}
+	return sigma.NetworkEvent(e)
 }
 
 // ---- HTTP ----
@@ -398,7 +423,10 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 			return
 		}
 		defer s.running.Unlock()
-		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(runMax + time.Minute))
+		// La lecture aussi : son délai, en passant, annulerait la demande.
+		rc := http.NewResponseController(w)
+		rc.SetReadDeadline(time.Now().Add(runMax + time.Minute))
+		rc.SetWriteDeadline(time.Now().Add(runMax + time.Minute))
 		ctx, cancel := context.WithTimeout(r.Context(), runMax)
 		defer cancel()
 		run, err := st.RunSigma(ctx, in.Host, in.From, in.To, in.IDs)
@@ -411,6 +439,7 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 			reply(w, run)
 		}
 	})
+	s.draftRoutes(get, post, oops)
 }
 
 // readRules lit les fichiers envoyés : des règles YAML, ou des archives ZIP

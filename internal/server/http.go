@@ -34,11 +34,15 @@ type Server struct {
 	Version string
 	Secure  bool // servi en HTTPS, directement ou derrière un relais
 
+	AI *AI // modèle qui rédige des règles ; nil : pas configuré
+
 	mu       sync.Mutex
 	sessions map[string]time.Time
 	fails    map[string][]time.Time
 
-	running sync.Mutex // une seule exécution de règles à la fois
+	running  sync.Mutex // une seule exécution de règles à la fois
+	checking sync.Mutex // de même pour le contrôle d'un brouillon
+	draft    draftJob
 }
 
 func (s *Server) Handler() http.Handler {
@@ -73,7 +77,7 @@ func (s *Server) Handler() http.Handler {
 	st := s.Store
 	get("/api/hosts", func(r *http.Request, q *query) (any, error) {
 		h, err := st.Hosts(r.Context())
-		return map[string]any{"now": time.Now().UnixMilli(), "version": s.Version, "hosts": h}, err
+		return map[string]any{"now": time.Now().UnixMilli(), "version": s.Version, "hosts": h, "ai": s.AI.name()}, err
 	})
 	get("/api/graph", func(r *http.Request, q *query) (any, error) {
 		from, to := q.window()
