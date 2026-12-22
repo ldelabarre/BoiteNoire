@@ -10,6 +10,55 @@ machine B ─ bn-agent ─┼─ HTTPS ─▶ bn-server (SQLite) ─▶ navigate
 machine C ─ bn-agent ─┘
 ```
 
+## Ce que vous pouvez faire
+
+- [Voir qui parle à qui](#la-carte) sur une carte de vos machines et des adresses extérieures.
+- [Zoomer sur une machine](#zoomer-sur-une-machine) et une période, jusqu'à la seconde.
+- [Remonter l'histoire d'un processus](#le-détail-dun-processus) : qui l'a lancé, ce qu'il a lancé, à qui il a parlé.
+- [Chercher sur toutes les machines](#la-recherche) une commande, un utilisateur, une adresse ou un nom.
+- [Mettre un nom sur les adresses extérieures](#les-noms-dns) grâce au DNS.
+- [Repérer les comportements suspects](#la-détection-avec-sigma) avec des règles Sigma.
+
+Pour l'essayer, passez à l'[installation](#installation). L'agent et le serveur peuvent tourner sur la même machine.
+
+Les captures ci-dessous montrent des données de démonstration : les machines, les adresses et l'incident sont inventés.
+
+### La carte
+
+![La carte : six machines, leurs liens et les adresses extérieures](docs/captures/carte.png)
+
+La flèche va du client vers le serveur et son épaisseur suit le volume échangé. Un trait rouge pointillé signale un lien dont toutes les connexions ont échoué. Un clic sur une machine ou sur un lien donne le détail, avec les ports et les programmes ; un double-clic sur une machine l'ouvre.
+
+La période se choisit en haut de chaque page : de 15 minutes à 7 jours, ou deux dates précises. Elle fait partie de l'adresse de la page, comme les filtres : copiez l'adresse pour montrer à un collègue ce que vous voyez.
+
+### Zoomer sur une machine
+
+![La page d'une machine : charge, programmes lancés, connexions, puis la liste des processus](docs/captures/machine.png)
+
+Les graphiques montrent la charge, les programmes lancés et les connexions ouvertes. Glissez la souris sur un pic pour zoomer dessus : les listes en dessous (processus et commandes, connexions, ports en écoute) suivent la période.
+
+### Le détail d'un processus
+
+![Le détail d'un processus : commande, utilisateur, parents et connexions](docs/captures/processus.png)
+
+Un clic sur une ligne ouvre le processus : sa commande complète, son utilisateur et celui qui a ouvert la session, même à travers `sudo`, son résultat, toute la chaîne de ses parents, ses enfants et ses connexions. « Voir la machine à ce moment » montre ce qui se passait autour.
+
+### La recherche
+
+![La recherche d'un mot dans les commandes de toutes les machines](docs/captures/recherche.png)
+
+La page « Recherche » interroge toutes les machines à la fois, dans les processus et les commandes ou dans les connexions.
+
+### Les noms DNS
+
+Les adresses extérieures portent leur nom DNS sur la carte, dans les listes et dans le détail des processus. Un nom que rien ne confirme est signalé comme tel. Voir [ce que valent ces noms et comment désactiver la recherche](#noms-dns-des-adresses-extérieures).
+
+### La détection avec Sigma
+
+![Le résultat de cinq règles Sigma exécutées sur une machine](docs/captures/sigma.png)
+
+Importez des règles [Sigma](https://sigmahq.io), les vôtres ou celles de la communauté, et exécutez-les sur la machine et la période de votre choix. Elles examinent ce qui est déjà collecté, donc aussi le passé. Voir [le mode d'emploi et les règles prises en charge](#règles-sigma).
+
 ## Ce qui est collecté
 
 | | |
