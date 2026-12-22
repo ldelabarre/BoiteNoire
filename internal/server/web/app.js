@@ -163,6 +163,13 @@ function tip(e, ...kids) {
   t.style.top = (e.clientY + 14 + r.height > innerHeight ? e.clientY - r.height - 10 : e.clientY + 14) + 'px';
 }
 
+// ---- noms DNS ----
+// Le nom vient du propriétaire de l'adresse : l'adresse reste toujours à côté.
+// La fin d'un nom en dit plus que son début, c'est elle qu'on garde.
+const UNSURE = 'Nom non confirmé : il est annoncé par le propriétaire de l’adresse, mais ne ramène pas à elle.';
+const short = (n, max) => n.length > max ? '…' + n.slice(1 - max) : n;
+const dnsName = (d, max = 48) => h('span', { title: d.name + (d.sure ? '' : '\n' + UNSURE) }, short(d.name, max), !d.sure && h('span', { class: 'muted' }, ' (non confirmé)'));
+
 // ---- carte ----
 const SERVICES = { 22: 'ssh', 25: 'smtp', 53: 'dns', 80: 'http', 123: 'ntp', 389: 'ldap', 443: 'https', 445: 'smb', 514: 'syslog', 636: 'ldaps', 873: 'rsync', 2049: 'nfs', 3306: 'mysql', 5432: 'postgresql', 5672: 'amqp', 6379: 'redis', 6443: 'kubernetes', 8080: 'http', 8443: 'https', 9092: 'kafka', 9200: 'elasticsearch', 11211: 'memcached', 27017: 'mongodb' };
 const portName = p => p.port + '/' + p.proto + (SERVICES[p.port] ? ' ' + SERVICES[p.port] : '');
@@ -175,15 +182,15 @@ function buildGraph(edges) {
   for (const x of hosts) nodes.set('h' + x.id, { id: 'h' + x.id, host: x, name: x.label });
   for (const e of edges) for (const ip of [e.srcIP, e.dstIP]) if (ip) weight.set(ip, (weight.get(ip) || 0) + e.out + e.back + e.conns);
   const top = new Set([...weight].sort((a, b) => b[1] - a[1]).slice(0, weight.size > EXT_MAX + 1 ? EXT_MAX : EXT_MAX + 1).map(x => x[0]));
-  const end = (id, ip) => {
+  const end = (id, ip, dns) => {
     if (id) return 'h' + id;
     if (st.ext === '0') return null;
     const k = top.has(ip) ? 'x' + ip : 'autres';
-    if (!nodes.has(k)) nodes.set(k, { id: k, ip: k === 'autres' ? null : ip, name: k === 'autres' ? (weight.size - top.size) + ' autres adresses' : ip });
+    if (!nodes.has(k)) nodes.set(k, { id: k, ip: k === 'autres' ? null : ip, dns: k === 'autres' ? null : dns, name: k === 'autres' ? (weight.size - top.size) + ' autres adresses' : dns?.name || ip });
     return k;
   };
   for (const e of edges) {
-    const a = end(e.src, e.srcIP), b = end(e.dst, e.dstIP);
+    const a = end(e.src, e.srcIP, e.srcName), b = end(e.dst, e.dstIP, e.dstName);
     if (!a || !b || !nodes.has(a) || !nodes.has(b)) continue;
     const k = a + '>' + b, o = out.get(k);
     if (!o) out.set(k, { ...e, id: k, a, b, ports: [...e.ports] });
@@ -267,10 +274,10 @@ async function mapView(from, to, signal) {
       return [s('path', { d, class: 'edge' + c, 'stroke-width': Math.min(1 + Math.log10(1 + (e.out + e.back) / 1000), 7).toFixed(1) }), s('polygon', { points: arrow, class: 'arrow' + c }),
         s('path', { d, class: 'hit', 'data-id': e.id, onclick: () => pick(e.id), onpointermove: ev => tip(ev, edgeTip(e, by)), onpointerleave: () => tip() })];
     }), ...g.nodes.map(n => {
-      const w = halfW(n), el = s('g', { class: 'node' + (n.host ? online(n.host) ? '' : ' off' : ' ext') + cls(n.id, n.id === sel), transform: `translate(${n.x},${n.y})`, tabindex: 0, role: 'button', 'aria-label': n.name,
+      const w = halfW(n), el = s('g', { class: 'node' + (n.host ? online(n.host) ? '' : ' off' : ' ext') + cls(n.id, n.id === sel), transform: `translate(${n.x},${n.y})`, tabindex: 0, role: 'button', 'aria-label': label(n),
         onkeydown: ev => { if (ev.key === 'Enter') pick(n.id); }, ondblclick: () => n.host && go({ view: 'machine', id: n.host.id }) },
         n.host ? s('rect', { x: -w, y: -17, width: 2 * w, height: 34, rx: 7 }) : s('circle', { r: 7 }),
-        s('text', { y: n.host ? 4.5 : 21 }, n.name));
+        s('text', { y: n.host ? 4.5 : 21 }, n.dns ? short(n.name, 32) + (n.dns.sure ? '' : ' (non confirmé)') : n.name), n.dns && s('text', { y: 34 }, n.ip));
       el.addEventListener('pointerdown', ev => dragNode(ev, n, el));
       return el;
     }));
@@ -322,7 +329,7 @@ async function mapView(from, to, signal) {
 
   function edgeRow(e, me) {
     const o = by[e.a === me ? e.b : e.a];
-    return h('button', { class: 'row', onclick: () => pick(e.id) }, h('span', { class: 'grow' }, o.name, h('div', { class: 'muted' }, e.ports.slice(0, 3).map(portName).join(', '))),
+    return h('button', { class: 'row', onclick: () => pick(e.id) }, h('span', { class: 'grow' }, o.dns ? [dnsName(o.dns), h('div', { class: 'muted' }, o.ip)] : o.name, h('div', { class: 'muted' }, e.ports.slice(0, 3).map(portName).join(', '))),
       e.fails > 0 && h('span', { class: 'bad' }, plural(e.fails, 'échec')), h('span', { class: 'num' }, bytes(e.out + e.back)));
   }
   const show = (...k) => side.replaceChildren(...k.flat().filter(Boolean));
@@ -330,7 +337,7 @@ async function mapView(from, to, signal) {
     const n = by[sel], e = g.edges.find(x => x.id === sel);
     if (n) {
       const out = g.edges.filter(x => x.a === n.id), inn = g.edges.filter(x => x.b === n.id);
-      show(h('h2', {}, n.name),
+      show(h('h2', {}, n.name), dnsLine(n),
         n.host && h('div', { class: 'muted' }, hostLine(n.host)),
         h('div', { class: 'act' }, n.host ? h('button', { class: 'primary', onclick: () => go({ view: 'machine', id: n.host.id }) }, 'Explorer cette machine')
           : n.ip && h('button', { onclick: () => go({ view: 'recherche', ...clean, tab: 'conns', peerIP: n.ip }) }, 'Voir ses connexions')),
@@ -339,9 +346,9 @@ async function mapView(from, to, signal) {
         !out.length && !inn.length && h('p', { class: 'muted' }, 'Aucun échange avec une autre machine sur cette période.'));
     } else if (e) {
       const a = by[e.a], b = by[e.b], from = a.host || b.host;
-      show(h('h2', {}, a.name + ' → ' + b.name),
+      show(h('h2', {}, a.name + ' → ' + b.name), dnsLine(a), dnsLine(b),
         h('dl', {}, h('dt', {}, 'Connexions'), h('dd', {}, num(e.conns), e.fails > 0 && h('span', { class: 'bad' }, ' dont ' + plural(e.fails, 'échec'))),
-          h('dt', {}, 'Vers ' + b.name), h('dd', {}, bytes(e.out)), h('dt', {}, 'Vers ' + a.name), h('dd', {}, bytes(e.back))),
+          h('dt', {}, 'Vers ' + (b.ip || b.name)), h('dd', {}, bytes(e.out)), h('dt', {}, 'Vers ' + (a.ip || a.name)), h('dd', {}, bytes(e.back))),
         (a.host && b.host || (a.host ? b : a).ip) && h('div', { class: 'act' }, h('button', { class: 'primary', onclick: () => go({ view: 'machine', id: from.id, ...clean, tab: 'conns', kind: a.host ? 'out' : 'in', ...(a.host && b.host ? { peer: b.host.id } : { peerIP: (a.host ? b : a).ip }) }) }, 'Voir ces connexions')),
         h('h3', {}, 'Services'),
         h('table', {}, h('tr', {}, h('th', {}, 'Port'), h('th', {}, 'Programme'), h('th', { class: 'num' }, 'Connexions'), h('th', { class: 'num' }, 'Volume')),
@@ -361,7 +368,9 @@ async function mapView(from, to, signal) {
   main.after = () => { frame(); draw(); panel(); };
   return main;
 }
-const edgeTip = (e, by) => [h('div', {}, by[e.a].name + ' → ' + by[e.b].name), h('div', {}, 'Connexions', h('b', {}, num(e.conns))), e.fails > 0 && h('div', { class: 'bad' }, 'Échecs', h('b', {}, num(e.fails))),
+const label = n => n.dns ? n.name + ' (' + n.ip + (n.dns.sure ? '' : ', nom non confirmé') + ')' : n.name;
+const dnsLine = n => n.dns && h('div', { class: 'muted' }, n.ip, !n.dns.sure && h('div', {}, UNSURE));
+const edgeTip = (e, by) => [h('div', {}, label(by[e.a]) + ' → ' + label(by[e.b])), h('div', {}, 'Connexions', h('b', {}, num(e.conns))), e.fails > 0 && h('div', { class: 'bad' }, 'Échecs', h('b', {}, num(e.fails))),
   h('div', {}, 'Volume', h('b', {}, bytes(e.out + e.back))), h('div', { class: 'muted' }, e.ports.slice(0, 4).map(portName).join(', '))];
 const hostLine = x => [x.os, 'Linux ' + x.kernel, x.cpus + ' CPU', bytes(x.memKB * 1024) + ' de mémoire', (x.addrs || []).slice(0, 4).join(', ')].filter(Boolean).join(' · ');
 
@@ -489,18 +498,17 @@ function procsList(host, from, to, signal) {
       h('td', { class: 'nw' }, p.user, p.login && p.login !== p.user && h('span', { class: 'muted' }, ' (' + p.login + ')')), h('td', { class: 'cmd mono' }, h('span', { title: p.cmd }, p.cmd || '[' + p.comm + ']')), h('td', { class: 'nw' }, result(p))),
     [['', 'Tous les processus'], ['exec', 'Programmes lancés'], ['failed', 'En échec']], 'Commande, utilisateur, service, PID', signal);
 }
-const peerName = c => c.peer ? hostName(c.peer) : c.raddr;
 const ap = (a, p) => (a.includes(':') ? '[' + a + ']' : a) + ':' + p;
 function connRow(all, from, to) {
   return c => h('tr', c.proc ? opener(c.host, c.proc) : {}, machineCell(all, c.host), h('td', { class: 'nw' }, c.existing ? 'avant ' : '', when(c.start)), from && h('td', {}, life(c, from, to, c.failed)), h('td', { class: 'num' }, c.end ? dur(c.end - c.start) : ''),
-    h('td', { class: 'nw' }, c.in ? '← reçue' : '→ émise'), h('td', { class: 'nw' }, c.peer ? [peerName(c), h('span', { class: 'muted' }, ' ' + c.raddr)] : c.raddr), h('td', { class: 'nw' }, portName({ port: c.in ? c.lport : c.rport, proto: c.proto })),
+    h('td', { class: 'nw' }, c.in ? '← reçue' : '→ émise'), h('td', { class: 'nw' }, c.peer || c.name ? [c.peer ? hostName(c.peer) : dnsName(c.name), h('span', { class: 'muted' }, ' ' + c.raddr)] : c.raddr), h('td', { class: 'nw' }, portName({ port: c.in ? c.lport : c.rport, proto: c.proto })),
     h('td', { class: 'nw' }, c.comm, c.pid > 0 && h('span', { class: 'muted' }, ' ' + c.pid)), h('td', { class: 'num' }, bytes(c.tx)), h('td', { class: 'num' }, bytes(c.rx)),
     h('td', { class: 'nw' }, c.failed ? h('span', { class: 'bad' }, c.err) : !c.end ? h('span', { class: 'muted' }, 'ouverte') : c.guess ? h('span', { class: 'muted' }, 'fin inconnue') : 'fermée'));
 }
 const connCols = (all, wide) => [all && 'Machine', 'Début', wide && 'Présence', '#Durée', 'Sens', 'Distant', 'Service', 'Programme', '#Émis', '#Reçu', 'État'];
 function connsList(host, from, to, signal) {
   return list('conns', { host, from, to, q: st.q, kind: st.kind, peer: st.peer, peerIP: st.peerIP }, connCols(!host, true), connRow(!host, from, to),
-    [['', 'Toutes les connexions'], ['out', 'Émises'], ['in', 'Reçues'], ['failed', 'Échouées']], 'Adresse, port, programme, PID', signal);
+    [['', 'Toutes les connexions'], ['out', 'Émises'], ['in', 'Reçues'], ['failed', 'Échouées']], 'Adresse, nom DNS, port, programme, PID', signal);
 }
 async function tabBody(tab, host, from, to, signal) {
   if (tab === 'conns') return connsList(host, from, to, signal);

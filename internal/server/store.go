@@ -10,9 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +64,9 @@ CREATE TABLE IF NOT EXISTS listeners(
   PRIMARY KEY(host, proto, addr, port, comm)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS metrics(host INTEGER, ts INTEGER, cpu REAL NOT NULL, mem REAL NOT NULL, load REAL NOT NULL, PRIMARY KEY(host, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sigma_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, src TEXT NOT NULL, imported INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS names(
+  addr TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', sure INTEGER NOT NULL DEFAULT 0,
+  seen INTEGER NOT NULL, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 `
 
 type Store struct {
@@ -145,6 +150,9 @@ func (s *Store) RemoveHost(label string) error {
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM hosts WHERE id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM names WHERE addr NOT IN (SELECT raddr FROM conns UNION SELECT raddr FROM flows)`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -256,6 +264,15 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 		}
 		return nil
 	}
+	outside := map[string]bool{}
+	for i := range b.Conns {
+		outside[b.Conns[i].RAddr] = true
+	}
+	for i := range b.Flows {
+		outside[b.Flows[i].RAddr] = true
+	}
+	maps.DeleteFunc(outside, func(a string, _ bool) bool { return !nameable(a) })
+	named, now := slices.Collect(maps.Keys(outside)), time.Now().UnixMilli()
 	// Une vraie fin l'emporte sur « ouvert » et sur une fin supposée ; un état
 	// ouvert ne rouvre qu'une fin supposée.
 	merge := fmt.Sprintf(`stop=CASE
@@ -292,6 +309,7 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 				l := &b.Listeners[i]
 				return []any{host, l.Proto, l.Addr, l.Port, l.Comm, l.PID, l.Proc, l.Seen, l.Seen}
 			}),
+		run(wantName, len(named), func(i int) []any { return []any{named[i], now} }),
 		run(`INSERT OR REPLACE INTO metrics VALUES(?,?,?,?,?)`,
 			len(b.Metrics), func(i int) []any { m := &b.Metrics[i]; return []any{host, m.TS, m.CPU, m.MemPct, m.Load} }),
 	); err != nil {
@@ -344,6 +362,7 @@ func (s *Store) Expire(ctx context.Context, keep time.Duration) error {
 		`DELETE FROM flows WHERE minute<?`:   cut - 60000,
 		`DELETE FROM listeners WHERE last<?`: cut,
 		`DELETE FROM addrs WHERE last<?`:     cut,
+		`DELETE FROM names WHERE seen<?`:     cut,
 		// Un agent garde au plus quelques jours de lots en réserve.
 		`DELETE FROM batches WHERE at<?`: time.Now().Add(-30 * 24 * time.Hour).UnixMilli(),
 	} {

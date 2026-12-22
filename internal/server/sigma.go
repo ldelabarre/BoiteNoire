@@ -309,6 +309,9 @@ func (s *Store) RunSigma(ctx context.Context, host, from, to int64, ids []int64)
 		}
 	}
 	for _, h := range hits {
+		if err := s.nameConns(ctx, h.Conns); err != nil {
+			return nil, err
+		}
 		if h.Total > 0 {
 			run.Hits = append(run.Hits, h)
 		}
