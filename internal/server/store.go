@@ -61,11 +61,14 @@ CREATE TABLE IF NOT EXISTS listeners(
   host INTEGER, proto TEXT, addr TEXT, port INTEGER, comm TEXT, pid INTEGER NOT NULL, proc INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
   PRIMARY KEY(host, proto, addr, port, comm)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS metrics(host INTEGER, ts INTEGER, cpu REAL NOT NULL, mem REAL NOT NULL, load REAL NOT NULL, PRIMARY KEY(host, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sigma_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, src TEXT NOT NULL, imported INTEGER NOT NULL);
 `
 
 type Store struct {
 	w, r *sql.DB
 	mu   sync.Mutex // un seul écrivain
+
+	rules ruleCache
 }
 
 func OpenStore(dir string) (*Store, error) {

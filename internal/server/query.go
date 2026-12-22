@@ -314,6 +314,17 @@ type Proc struct {
 
 const procCols = `host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom,guess`
 
+// dest reçoit procCols ; fix traduit ensuite les valeurs propres à la base.
+func (p *Proc) dest() []any {
+	return []any{&p.Host, &p.ID, &p.Parent, &p.PID, &p.PPID, &p.User, &p.Login, &p.Comm, &p.Exe, &p.Cmd, &p.Unit, &p.Start, &p.End, &p.Exec, &p.Code, &p.Signal, &p.OOM, &p.Guess}
+}
+
+func (p *Proc) fix() {
+	if p.End == open {
+		p.End = 0
+	}
+}
+
 func (s *Store) procs(ctx context.Context, q string, args ...any) ([]Proc, error) {
 	rows, err := s.r.QueryContext(ctx, `SELECT `+procCols+` FROM procs `+q, args...)
 	if err != nil {
@@ -323,12 +334,10 @@ func (s *Store) procs(ctx context.Context, q string, args ...any) ([]Proc, error
 	out := []Proc{}
 	for rows.Next() {
 		var p Proc
-		if err := rows.Scan(&p.Host, &p.ID, &p.Parent, &p.PID, &p.PPID, &p.User, &p.Login, &p.Comm, &p.Exe, &p.Cmd, &p.Unit, &p.Start, &p.End, &p.Exec, &p.Code, &p.Signal, &p.OOM, &p.Guess); err != nil {
+		if err := rows.Scan(p.dest()...); err != nil {
 			return nil, err
 		}
-		if p.End == open {
-			p.End = 0
-		}
+		p.fix()
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -357,8 +366,21 @@ type Conn struct {
 	Guess    bool   `json:"guess"`
 }
 
+const connCols = `host,id,proto,dir,laddr,lport,raddr,rport,pid,proc,comm,start,stop,failed,err,tx,rx,existing,guess`
+
+func (c *Conn) dest() []any {
+	return []any{&c.Host, &c.ID, &c.Proto, &c.In, &c.LAddr, &c.LPort, &c.RAddr, &c.RPort, &c.PID, &c.Proc, &c.Comm, &c.Start, &c.End, &c.Failed, &c.Err, &c.Tx, &c.Rx, &c.Existing, &c.Guess}
+}
+
+func (c *Conn) fix(res *resolver) {
+	if c.End == open {
+		c.End = 0
+	}
+	c.Peer = res.host(c.Host, c.RAddr)
+}
+
 func (s *Store) conns(ctx context.Context, res *resolver, q string, args ...any) ([]Conn, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT host,id,proto,dir,laddr,lport,raddr,rport,pid,proc,comm,start,stop,failed,err,tx,rx,existing,guess FROM conns `+q, args...)
+	rows, err := s.r.QueryContext(ctx, `SELECT `+connCols+` FROM conns `+q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -366,13 +388,10 @@ func (s *Store) conns(ctx context.Context, res *resolver, q string, args ...any)
 	out := []Conn{}
 	for rows.Next() {
 		var c Conn
-		if err := rows.Scan(&c.Host, &c.ID, &c.Proto, &c.In, &c.LAddr, &c.LPort, &c.RAddr, &c.RPort, &c.PID, &c.Proc, &c.Comm, &c.Start, &c.End, &c.Failed, &c.Err, &c.Tx, &c.Rx, &c.Existing, &c.Guess); err != nil {
+		if err := rows.Scan(c.dest()...); err != nil {
 			return nil, err
 		}
-		if c.End == open {
-			c.End = 0
-		}
-		c.Peer = res.host(c.Host, c.RAddr)
+		c.fix(res)
 		out = append(out, c)
 	}
 	return out, rows.Err()
