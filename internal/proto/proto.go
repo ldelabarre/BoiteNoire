@@ -36,6 +36,7 @@ type Host struct {
 	Agent     string   `json:"agent"`
 	Missing   []string `json:"missing,omitempty"` // what the kernel does not support collecting
 	Files     string   `json:"files,omitempty"`   // file collection: off, writes, all; empty before it existed
+	Protect   string   `json:"protect,omitempty"` // eBPF protections: on, off, none (the kernel cannot); empty before they existed
 	Addrs     []string `json:"addrs"`             // without loopback addresses
 }
 
@@ -48,6 +49,8 @@ type Proc struct {
 	Login  string `json:"login,omitempty"` // user of the original session (sudo, su)
 	Comm   string `json:"comm"`
 	Exe    string `json:"exe,omitempty"`
+	Real   string `json:"real,omitempty"` // Exe as an absolute path, symbolic links resolved
+	Bin    string `json:"bin,omitempty"`  // program actually running: for a script, its interpreter
 	Cmd    string `json:"cmd,omitempty"`
 	Unit   string `json:"unit,omitempty"` // systemd service or container
 	Start  int64  `json:"start"`
@@ -125,4 +128,35 @@ type Metric struct {
 	CPU    float64 `json:"cpu"` // % of the whole machine
 	MemPct float64 `json:"mem"`
 	Load   float64 `json:"load"`
+}
+
+// ---- eBPF protections ----
+// The agent asks for its protections at regular intervals, and says at the same
+// time what it is doing with those it knows. The server never contacts it.
+
+type ProtectReport struct {
+	Version   int          `json:"v"`
+	MachineID string       `json:"machine_id"`
+	Known     []Protection `json:"known"`
+}
+
+// Protection is the state of a protection on the machine.
+type Protection struct {
+	ID      int64  `json:"id"`
+	Error   string `json:"error,omitempty"` // refused by the agent or the kernel; empty: in force
+	Since   int64  `json:"since"`           // when it was loaded: Blocked starts again from zero
+	Blocked uint64 `json:"blocked,omitempty"`
+	Last    int64  `json:"last,omitempty"` // last operation refused
+}
+
+// ProtectOrders lists all the protections wanted on the machine: the agent
+// removes the others.
+type ProtectOrders struct {
+	Wanted []ProtectOrder `json:"wanted"`
+}
+
+type ProtectOrder struct {
+	ID     int64  `json:"id"`
+	Left   int64  `json:"left"`             // ms before it expires; 0: permanent
+	Object []byte `json:"object,omitempty"` // compiled program, unless the agent already knows it
 }

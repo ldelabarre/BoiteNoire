@@ -104,6 +104,9 @@ td.rule{min-width:260px}td.rule .muted{display:-webkit-box;-webkit-line-clamp:2;
 .edit textarea{display:block;width:100%;line-height:1.5;padding:10px;resize:vertical;white-space:pre;overflow:auto;font-size:12.5px}
 .edit h3{font-size:13px;margin:14px 0 6px;color:var(--muted)}.edit ul{margin:4px 0 12px;padding-left:18px;overflow-wrap:anywhere}.edit .warn{margin:10px 0}
 .edit pre{max-height:160px;overflow:auto}
+pre.code{white-space:pre;overflow:auto;background:var(--page);padding:10px;border-radius:6px;margin:4px 0}
+.good{color:var(--good)}
+.act label{white-space:nowrap}
 td.path{max-width:520px;overflow-wrap:anywhere}td.path .dir{color:var(--muted)}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:3px 16px;margin:10px 0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
 #tip{position:fixed;z-index:20;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px #0003;padding:8px 10px;font-size:12px;max-width:340px;overflow-wrap:anywhere}

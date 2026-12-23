@@ -492,6 +492,7 @@ func (s *Server) sigmaRoutes(m *http.ServeMux, get func(string, func(*http.Reque
 		}
 	})
 	s.draftRoutes(get, post, oops)
+	s.protectRoutes(get, post, oops)
 }
 
 // readRules reads the uploaded files: YAML rules, or ZIP archives containing

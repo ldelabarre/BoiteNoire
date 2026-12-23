@@ -26,12 +26,13 @@ type Host struct {
 	Lost      int64    `json:"lost"`
 	Skew      int64    `json:"skew"`
 	Missing   []string `json:"missing"`
-	Files     string   `json:"files"` // off, writes, all; empty: agent older than file collection
+	Files     string   `json:"files"`   // off, writes, all; empty: agent older than file collection
+	Protect   string   `json:"protect"` // on, off, none; empty: agent older than protections
 	Addrs     []string `json:"addrs"`
 }
 
 func (s *Store) Hosts(ctx context.Context) ([]Host, error) {
-	rows, err := s.r.QueryContext(ctx, `SELECT id,label,name,os,kernel,cpus,mem_kb,boot,agent,first_seen,last_seen,lost,skew,missing,files,
+	rows, err := s.r.QueryContext(ctx, `SELECT id,label,name,os,kernel,cpus,mem_kb,boot,agent,first_seen,last_seen,lost,skew,missing,files,protect,
 		(SELECT group_concat(addr,' ') FROM addrs WHERE host=hosts.id AND last>=last_seen-180000) FROM hosts ORDER BY label`)
 	if err != nil {
 		return nil, err
@@ -42,7 +43,7 @@ func (s *Store) Hosts(ctx context.Context) ([]Host, error) {
 		var h Host
 		var a sql.NullString
 		var miss string
-		if err := rows.Scan(&h.ID, &h.Label, &h.Name, &h.OS, &h.Kernel, &h.CPUs, &h.MemKB, &h.Boot, &h.Agent, &h.FirstSeen, &h.LastSeen, &h.Lost, &h.Skew, &miss, &h.Files, &a); err != nil {
+		if err := rows.Scan(&h.ID, &h.Label, &h.Name, &h.OS, &h.Kernel, &h.CPUs, &h.MemKB, &h.Boot, &h.Agent, &h.FirstSeen, &h.LastSeen, &h.Lost, &h.Skew, &miss, &h.Files, &h.Protect, &a); err != nil {
 			return nil, err
 		}
 		h.Addrs = strings.Fields(a.String)
@@ -324,6 +325,8 @@ type Proc struct {
 	Login  string `json:"login"`
 	Comm   string `json:"comm"`
 	Exe    string `json:"exe"`
+	Real   string `json:"-"` // see proto.Proc; empty: unknown
+	Bin    string `json:"-"`
 	Cmd    string `json:"cmd"`
 	Unit   string `json:"unit"`
 	Start  int64  `json:"start"`
@@ -335,11 +338,11 @@ type Proc struct {
 	Guess  bool   `json:"guess"` // assumed end: the agent stopped before it
 }
 
-const procCols = `host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom,guess`
+const procCols = `host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom,guess,real,bin`
 
 // dest receives procCols; fix then converts database-specific values.
 func (p *Proc) dest() []any {
-	return []any{&p.Host, &p.ID, &p.Parent, &p.PID, &p.PPID, &p.User, &p.Login, &p.Comm, &p.Exe, &p.Cmd, &p.Unit, &p.Start, &p.End, &p.Exec, &p.Code, &p.Signal, &p.OOM, &p.Guess}
+	return []any{&p.Host, &p.ID, &p.Parent, &p.PID, &p.PPID, &p.User, &p.Login, &p.Comm, &p.Exe, &p.Cmd, &p.Unit, &p.Start, &p.End, &p.Exec, &p.Code, &p.Signal, &p.OOM, &p.Guess, &p.Real, &p.Bin}
 }
 
 func (p *Proc) fix() {

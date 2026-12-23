@@ -49,6 +49,7 @@ func (s *Server) Handler() http.Handler {
 	s.sessions, s.fails = map[string]time.Time{}, map[string][]time.Time{}
 	m := http.NewServeMux()
 	m.HandleFunc("POST /api/ingest", s.ingest)
+	m.HandleFunc("POST /api/agent/protections", s.protectAgent)
 	m.HandleFunc("POST /api/login", s.login)
 	m.HandleFunc("POST /api/logout", s.logout)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })

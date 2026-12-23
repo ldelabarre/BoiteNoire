@@ -21,11 +21,13 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// Origin identifies the event a rule is drafted from: a program or a connection.
+// Origin identifies the event a rule or a protection is drafted from: a program,
+// one of its connections or, for a protection, one of its file accesses.
 type Origin struct {
 	Host int64 `json:"host"`
 	Proc int64 `json:"proc"`
 	Conn int64 `json:"conn"`
+	File int64 `json:"file"`
 }
 
 // line is that event, as the rules see it.
@@ -552,7 +554,7 @@ type draftJob struct {
 	err    string
 }
 
-func (s *Server) startDraft(l *line) string {
+func (s *Server) startDraft(what string, draft func(context.Context) (string, error)) string {
 	j := &s.draft
 	ctx, cancel := context.WithTimeout(context.Background(), s.AI.wait)
 	id := rand.Text()
@@ -564,7 +566,7 @@ func (s *Server) startDraft(l *line) string {
 	j.Unlock()
 	go func() {
 		defer cancel()
-		src, err := s.AI.Draft(ctx, l)
+		src, err := draft(ctx)
 		if ctx.Err() == context.DeadlineExceeded {
 			err = fmt.Errorf("the model did not finish within %s: increase BN_AI_TIMEOUT, or try a smaller model", s.AI.wait)
 		}
@@ -575,7 +577,7 @@ func (s *Server) startDraft(l *line) string {
 		}
 		j.done, j.source = true, src
 		if err != nil {
-			log.Printf("drafting a Sigma rule: %v", err)
+			log.Printf("drafting %s: %v", what, err)
 			j.err = err.Error()
 		}
 	}()
@@ -657,7 +659,7 @@ func (s *Server) draftRoutes(get func(string, func(*http.Request, *query) (any, 
 		case err != nil:
 			oops(w, r, err)
 		default:
-			reply(w, map[string]string{"id": s.startDraft(l)})
+			reply(w, map[string]string{"id": s.startDraft("a Sigma rule", func(ctx context.Context) (string, error) { return s.AI.Draft(ctx, l) })})
 		}
 	})
 	get("/api/sigma/draft", func(r *http.Request, q *query) (any, error) {
