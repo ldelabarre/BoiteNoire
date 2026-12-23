@@ -39,6 +39,7 @@ type Config struct {
 	AllowHTTP   bool
 	Version     string
 	Files       FileConfig
+	Protect     bool // accept the eBPF protections sent by the server
 }
 
 const (
@@ -159,6 +160,8 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 	done := make(chan struct{})
 	go func() { s.run(ctx); close(done) }()
+	guarded := make(chan struct{})
+	go func() { newGuard(cfg, s.client, a.host.MachineID).run(ctx); close(guarded) }()
 	log.Printf("collecting on %s (%s), sending to %s", a.host.Name, a.host.Kernel, cfg.Server)
 
 	flush, sample, wake := time.NewTicker(cfg.Flush), time.NewTicker(sampleGap), time.NewTicker(wakeGap)
@@ -193,6 +196,7 @@ func Run(ctx context.Context, cfg Config) error {
 			a.flush()
 			s.close()
 			<-done
+			<-guarded
 			return nil
 		}
 	}
@@ -269,6 +273,7 @@ func (a *Agent) addFromProc(pid uint32) *proto.Proc {
 		User: a.user(uid), Login: a.user(login), Cmd: commandLine(args, cut), Unit: unit(procCgroup(pid)), Exec: len(args) > 0,
 		Parent: a.byPID[st.ppid]}
 	p.Exe, _ = os.Readlink("/proc/" + strconv.Itoa(int(pid)) + "/exe")
+	p.Real, p.Bin = p.Exe, p.Exe
 	if old := a.procs[p.ID]; old != nil {
 		return old
 	}
@@ -310,7 +315,7 @@ func (a *Agent) proc(e *probe.Proc) {
 	if p == nil {
 		p = &proto.Proc{ID: id, PID: e.PID, PPID: e.PPID, Parent: a.procID(e.PPID, e.PStart), Start: a.ms(e.Start)}
 		if par := a.procs[p.Parent]; par != nil { // a fork runs the same program as its parent
-			p.Exe, p.Cmd = par.Exe, par.Cmd
+			p.Exe, p.Real, p.Bin, p.Cmd = par.Exe, par.Real, par.Bin, par.Cmd
 		}
 		if e.Kind != probe.Exit {
 			a.procs[id], a.byPID[e.PID] = p, id
@@ -326,6 +331,7 @@ func (a *Agent) proc(e *probe.Proc) {
 		if p.Cmd == "" {
 			p.Cmd = p.Exe
 		}
+		p.Real, p.Bin = realProgram(e.PID, e.File)
 	case probe.Exit:
 		p.End = a.ms(e.TS)
 		p.Code, p.Signal = int(e.ExitCode>>8&0xff), int(e.ExitCode&0x7f)
@@ -543,7 +549,7 @@ func (a *Agent) scanNet() {
 		}
 	}
 	a.listens = ports
-	h := proto.Host{OS: osName(), CPUs: runtime.NumCPU(), Boot: a.boot, Agent: a.cfg.Version, Missing: a.p.Missing, Files: a.cfg.Files.mode()}
+	h := proto.Host{OS: osName(), CPUs: runtime.NumCPU(), Boot: a.boot, Agent: a.cfg.Version, Missing: a.p.Missing, Files: a.cfg.Files.mode(), Protect: protectMode(a.cfg.Protect)}
 	h.Name, _ = os.Hostname()
 	var u unix.Utsname
 	unix.Uname(&u)

@@ -70,6 +70,11 @@ CREATE TABLE IF NOT EXISTS listeners(
   PRIMARY KEY(host, proto, addr, port, comm)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS metrics(host INTEGER, ts INTEGER, cpu REAL NOT NULL, mem REAL NOT NULL, load REAL NOT NULL, PRIMARY KEY(host, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS sigma_rules(id INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT NOT NULL UNIQUE, src TEXT NOT NULL, imported INTEGER NOT NULL, made TEXT NOT NULL DEFAULT '', edited TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS protections(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, host INTEGER NOT NULL, title TEXT NOT NULL, src TEXT NOT NULL, obj BLOB NOT NULL, made TEXT NOT NULL,
+  proc INTEGER NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', blocked INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 0, last INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS protections_host ON protections(host);
 CREATE TABLE IF NOT EXISTS names(
   addr TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', sure INTEGER NOT NULL DEFAULT 0,
   seen INTEGER NOT NULL, due INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
@@ -98,7 +103,8 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, fmt.Errorf("%s: %w", f, err)
 	}
 	// Columns added since the first version of the database.
-	for _, c := range []string{`hosts ADD COLUMN files`, `sigma_rules ADD COLUMN made`, `sigma_rules ADD COLUMN edited`} {
+	for _, c := range []string{`hosts ADD COLUMN files`, `sigma_rules ADD COLUMN made`, `sigma_rules ADD COLUMN edited`,
+		`hosts ADD COLUMN protect`, `procs ADD COLUMN real`, `procs ADD COLUMN bin`} {
 		if _, err := w.Exec(`ALTER TABLE ` + c + ` TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			w.Close()
 			return nil, fmt.Errorf("%s: %w", f, err)
@@ -157,7 +163,7 @@ func (s *Store) RemoveHost(label string) error {
 	if err := tx.QueryRow(`SELECT id FROM hosts WHERE label=?`, label).Scan(&id); err != nil {
 		return fmt.Errorf("unknown machine %q", label)
 	}
-	for _, t := range []string{"addrs", "batches", "procs", "conns", "files", "flows", "listeners", "metrics"} {
+	for _, t := range []string{"addrs", "batches", "procs", "conns", "files", "flows", "listeners", "metrics", "protections"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE host=?`, id); err != nil {
 			return err
 		}
@@ -255,9 +261,9 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 		epoch = b.Epoch
 	}
 	h := &b.Host
-	if _, err := tx.Exec(`UPDATE hosts SET machine=?, name=?, os=?, kernel=?, cpus=?, mem_kb=?, boot=?, agent=?, epoch=?, lost=lost+?, skew=?, missing=?, files=?,
+	if _, err := tx.Exec(`UPDATE hosts SET machine=?, name=?, os=?, kernel=?, cpus=?, mem_kb=?, boot=?, agent=?, epoch=?, lost=lost+?, skew=?, missing=?, files=?, protect=?,
 		first_seen=CASE first_seen WHEN 0 THEN ? ELSE min(first_seen,?) END, last_seen=max(last_seen,?) WHERE id=?`,
-		h.MachineID, h.Name, h.OS, h.Kernel, h.CPUs, h.MemKB, h.Boot, h.Agent, epoch, int64(b.Lost), skew, strings.Join(h.Missing, "\n"), h.Files, b.SentAt, b.SentAt, b.SentAt, host); err != nil {
+		h.MachineID, h.Name, h.OS, h.Kernel, h.CPUs, h.MemKB, h.Boot, h.Agent, epoch, int64(b.Lost), skew, strings.Join(h.Missing, "\n"), h.Files, h.Protect, b.SentAt, b.SentAt, b.SentAt, host); err != nil {
 		return err
 	}
 
@@ -296,14 +302,15 @@ func (s *Store) Ingest(host int64, b *proto.Batch, skew int64) error {
 	if err := errors.Join(
 		run(`INSERT INTO addrs VALUES(?,?,?,?) ON CONFLICT DO UPDATE SET first=min(first,excluded.first), last=max(last,excluded.last)`,
 			len(h.Addrs), func(i int) []any { return []any{host, h.Addrs[i], b.SentAt, b.SentAt} }),
-		run(`INSERT INTO procs(host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		run(`INSERT INTO procs(host,id,parent,pid,ppid,user,login,comm,exe,cmd,unit,start,stop,exec,code,signal,oom,real,bin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT DO UPDATE SET user=excluded.user, comm=excluded.comm,
-			login=coalesce(nullif(excluded.login,''),login), exe=coalesce(nullif(excluded.exe,''),exe), cmd=coalesce(nullif(excluded.cmd,''),cmd), unit=coalesce(nullif(excluded.unit,''),unit),
+			login=coalesce(nullif(excluded.login,''),login), exe=coalesce(nullif(excluded.exe,''),exe),
+			real=CASE excluded.exe WHEN '' THEN real ELSE excluded.real END, bin=CASE excluded.exe WHEN '' THEN bin ELSE excluded.bin END, cmd=coalesce(nullif(excluded.cmd,''),cmd), unit=coalesce(nullif(excluded.unit,''),unit),
 			parent=CASE excluded.parent WHEN 0 THEN parent ELSE excluded.parent END,
 			exec=max(exec,excluded.exec), code=max(code,excluded.code), signal=max(signal,excluded.signal), oom=max(oom,excluded.oom), `+merge,
 			len(b.Procs), func(i int) []any {
 				p := &b.Procs[i]
-				return []any{host, p.ID, p.Parent, p.PID, p.PPID, p.User, p.Login, p.Comm, p.Exe, p.Cmd, p.Unit, p.Start, endOf(p.End), b2i(p.Exec), p.Code, p.Signal, b2i(p.OOM)}
+				return []any{host, p.ID, p.Parent, p.PID, p.PPID, p.User, p.Login, p.Comm, p.Exe, p.Cmd, p.Unit, p.Start, endOf(p.End), b2i(p.Exec), p.Code, p.Signal, b2i(p.OOM), p.Real, p.Bin}
 			}),
 		run(`INSERT INTO conns(host,id,proto,dir,laddr,lport,raddr,rport,pid,proc,comm,start,stop,failed,err,tx,rx,existing) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT DO UPDATE SET pid=max(pid,excluded.pid), proc=max(proc,excluded.proc), comm=CASE excluded.comm WHEN '' THEN comm ELSE excluded.comm END,
@@ -381,10 +388,11 @@ func (s *Store) Expire(ctx context.Context, keep time.Duration) error {
 		}
 	}
 	for q, c := range map[string]int64{
-		`DELETE FROM flows WHERE minute<?`:   cut - 60000,
-		`DELETE FROM listeners WHERE last<?`: cut,
-		`DELETE FROM addrs WHERE last<?`:     cut,
-		`DELETE FROM names WHERE seen<?`:     cut,
+		`DELETE FROM flows WHERE minute<?`:                                               cut - 60000,
+		`DELETE FROM listeners WHERE last<?`:                                             cut,
+		`DELETE FROM addrs WHERE last<?`:                                                 cut,
+		`DELETE FROM names WHERE seen<?`:                                                 cut,
+		`DELETE FROM protections WHERE ended>0 AND ended<?1 OR expires>0 AND expires<?1`: cut,
 		// An agent spools a few days of batches at most.
 		`DELETE FROM batches WHERE at<?`: time.Now().Add(-30 * 24 * time.Hour).UnixMilli(),
 	} {

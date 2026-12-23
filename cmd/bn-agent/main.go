@@ -25,7 +25,7 @@ func env(k, def string) string {
 
 func main() {
 	log.SetFlags(0)
-	c := agent.Config{Version: version, Token: os.Getenv("BN_TOKEN"), AllowHTTP: os.Getenv("BN_ALLOW_HTTP") == "1"}
+	c := agent.Config{Version: version, Token: os.Getenv("BN_TOKEN"), AllowHTTP: os.Getenv("BN_ALLOW_HTTP") == "1", Protect: os.Getenv("BN_PROTECT") == "1"}
 	var spoolMB int64
 	flag.StringVar(&c.Server, "server", os.Getenv("BN_SERVER"), "server URL, https://host:8443 (BN_SERVER)")
 	flag.StringVar(&c.Fingerprint, "fingerprint", os.Getenv("BN_FINGERPRINT"), "SHA-256 fingerprint of the server certificate (BN_FINGERPRINT)")

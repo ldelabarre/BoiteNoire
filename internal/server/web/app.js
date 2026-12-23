@@ -146,6 +146,7 @@ async function render(auto) {
   const { signal } = ctl = new AbortController();
   read();
   tip();
+  soon = false;
   try {
     const x = await api('hosts', {}, signal);
     // The server has been upgraded: a tab left open would keep the old interface.
@@ -175,9 +176,9 @@ async function render(auto) {
     $('main') ? $('main').prepend(box) : $('#app').replaceChildren(box);
   }
   // The rules page shows nothing live: redrawing it would only get in the way.
-  if (!st.from && !signal.aborted && st.view !== 'sigma') timer = setTimeout(() => dragging ? render.later = true : render(true), 10000);
+  if ((!st.from || soon) && !signal.aborted && st.view !== 'sigma') timer = setTimeout(() => dragging ? render.later = true : render(true), soon ? 2000 : 10000);
 }
-let dragging = false;
+let dragging = false, soon = false; // soon: something is about to change
 
 function tip(e, ...kids) {
   const t = $('#tip');
@@ -407,7 +408,7 @@ async function machineView(from, to, signal) {
   if (!x.lastSeen) return h('div', { class: 'empty' }, 'This machine is registered, but its agent has never connected.');
   const tab = st.tab || 'procs';
   const [tl, body] = await Promise.all([api('timeline', { host: x.id, from, to, n: 120 }, signal), tabBody(tab, x.id, from, to, signal)]);
-  const TABS = [['procs', 'Processes and commands'], ['conns', 'Connections'], ['files', 'Files'], ['listen', 'Listening ports']];
+  const TABS = [['procs', 'Processes and commands'], ['conns', 'Connections'], ['files', 'Files'], ['listen', 'Listening ports'], ['protect', 'Protections']];
   return h('div', { class: 'page' },
     h('div', { class: 'head' }, h('h1', {}, x.label), x.name && x.name !== x.label && h('span', {}, x.name), h('span', { class: 'muted' }, hostLine(x))),
     (!online(x) || x.lost > 0 || x.missing || Math.abs(x.skew) > 5000) && h('div', { class: 'warn' },
@@ -563,6 +564,7 @@ function filesList(host, from, to, signal) {
 async function tabBody(tab, host, from, to, signal) {
   if (tab === 'conns') return connsList(host, from, to, signal);
   if (tab === 'files') return filesList(host, from, to, signal);
+  if (tab === 'protect') return protectionsList(host, signal);
   if (tab !== 'listen') return procsList(host, from, to, signal);
   const l = await api('listeners', { host, from, to }, signal);
   if (!l.length) return h('div', { class: 'empty' }, 'No listening port recorded in this time range.');
@@ -592,16 +594,22 @@ async function drawer(signal) {
       h('dl', {}, [['Executable', p.exe], ['User', p.user + (p.login && p.login !== p.user ? ', session opened by ' + p.login : '')], ['Service', p.unit], ['Start', stamp(p.start)], ['End', p.end ? stamp(p.end) : '—'], ['Duration', p.end ? dur(p.end - p.start) : dur(Math.max(0, Date.now() + skewNow - p.start))], ['Result', result(p)], !p.exec && ['Origin', 'copy (fork) of its parent, with no program of its own']]
         .filter(x => x && x[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])),
       h('div', { class: 'act' }, h('button', { onclick: () => go({ view: 'machine', id: host, ...clean, from: p.start - 60000, to: Math.max(p.start + 60000, Math.min(p.end || p.start + 6e5, p.start + 36e5) + 60000) }) }, 'Show the machine at that time'),
-        ai && p.exec && [' ', h('button', { onclick: () => newDraft({ host, proc: p.id, conn: 0 }, [p.cmd || p.comm]) }, 'Generate a Sigma rule')]),
+        ai && p.exec && [' ', h('button', { onclick: () => newDraft({ host, proc: p.id, conn: 0 }, [p.cmd || p.comm]) }, 'Generate a Sigma rule'),
+          ' ', h('button', { onclick: () => newDraft({ host, proc: p.id, conn: 0 }, [p.cmd || p.comm], 'protect') }, 'Generate an eBPF protection')]),
       d.ancestors.length > 0 && [h('h3', {}, 'Launched by'), d.ancestors.map(one)],
       d.children.length > 0 && [h('h3', {}, 'Launched' + (d.children.length === 200 ? ' (latest 200)' : '')), d.children.map(one)],
-      d.conns.length > 0 && [h('h3', {}, 'Connections' + (d.conns.length === 200 ? ' (latest 200)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, [ai && 'Sigma rule', ...connCols(false)].filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.conns.map(c => {
+      d.conns.length > 0 && [h('h3', {}, 'Connections' + (d.conns.length === 200 ? ' (latest 200)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, [ai && 'Sigma rule', ai && 'Protection', ...connCols(false)].filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.conns.map(c => {
         const tr = connRow(false)({ ...c, proc: 0 });
-        if (ai) tr.prepend(h('td', {}, h('button', { 'aria-label': 'Generate a Sigma rule for this connection', onclick: () => newDraft({ host, proc: p.id, conn: c.id },
-          [(c.in ? 'Inbound connection from ' : 'Outbound connection to ') + ap(c.raddr, c.rport) + (c.in ? ' on port ' + c.lport : '') + ' (' + c.proto + '), by ' + (c.comm || 'an unknown program'), p.cmd || p.comm]) }, 'Generate')));
+        const origin = { host, proc: p.id, conn: c.id }, lines = [(c.in ? 'Inbound connection from ' : 'Outbound connection to ') + ap(c.raddr, c.rport) + (c.in ? ' on port ' + c.lport : '') + ' (' + c.proto + '), by ' + (c.comm || 'an unknown program'), p.cmd || p.comm];
+        if (ai) tr.prepend(h('td', {}, h('button', { 'aria-label': 'Generate a Sigma rule for this connection', onclick: () => newDraft(origin, lines) }, 'Generate')),
+          h('td', {}, (!c.in || c.proto === 'tcp') && h('button', { 'aria-label': 'Generate an eBPF protection against this connection', onclick: () => newDraft(origin, lines, 'protect') }, 'Block')));
         return tr;
       })))],
-      d.files.length > 0 && [h('h3', {}, 'Files' + (d.files.length === 200 ? ' (latest 200 accesses)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, fileCols().filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.files.map(fileRow())))]];
+      d.files.length > 0 && [h('h3', {}, 'Files' + (d.files.length === 200 ? ' (latest 200 accesses)' : '')), h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, [ai && 'Protection', ...fileCols()].filter(Boolean).map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), d.files.map(f => {
+        const tr = fileRow()(f);
+        if (ai) tr.prepend(h('td', {}, ['read', 'write', 'create'].includes(f.op) && f.path[0] === '/' && h('button', { 'aria-label': 'Generate an eBPF protection against this access', onclick: () => newDraft({ host, proc: p.id, conn: 0, file: f.id }, [OPS[f.op][0] + ' ' + f.path, p.cmd || p.comm], 'protect') }, 'Block')));
+        return tr;
+      })))]];
   } catch (e) {
     if (e.name === 'AbortError') return;
     body = [h('p', { class: 'muted' }, 'This process is not in the data: ' + e.message)];
@@ -615,25 +623,27 @@ function showDrawer(id, label, close, body) {
   el.scrollTop = top;
 }
 
-// ---- AI rule drafting ----
+// ---- AI drafting: Sigma rules and eBPF protections ----
 // The draft lives here, not in the URL: closing the panel does not lose it.
 let dr = null;
-const draftId = o => o.host + '/' + o.proc + '/' + o.conn;
-async function newDraft(origin, lines) {
-  const same = dr && draftId(dr.origin) === draftId(origin);
+const KINDS = { sigma: ['New Sigma rule', 'rule', 'Rule'], protect: ['New eBPF protection', 'protection', 'eBPF program'] };
+const draftKey = (o, kind) => kind === 'protect' ? 'x' + (o.conn ? 'c' + o.conn : o.file ? 'f' + o.file : 'p') : String(o.conn || 'p');
+const draftId = (o, kind) => o.host + '/' + o.proc + '/' + draftKey(o, kind);
+async function newDraft(origin, lines, kind = 'sigma') {
+  const same = dr && draftId(dr.origin, dr.kind) === draftId(origin, kind);
   if (!same) {
     if (dr?.state === 'ready' && dr.edited && !confirm('Discard the current draft, “' + draftTitle(dr.text) + '”?')) return;
-    dr = { origin, lines, state: 'idle' };
+    dr = { origin, lines, kind, state: 'idle', minutes: 60 };
   }
-  go({ gen: origin.conn || 'p' });
+  go({ gen: draftKey(origin, kind) });
   if (dr.state === 'idle' || dr.state === 'error') startDraft(dr);
 }
-const draftTitle = t => (/^title: *(.*)$/m.exec(t)?.[1] || 'untitled').replace(/^(['"])(.*)\1$/, '$2');
+const draftTitle = t => /^\/\/ *(.+)/.exec(t)?.[1] || (/^title: *(.*)$/m.exec(t)?.[1] || 'untitled').replace(/^(['"])(.*)\1$/, '$2');
 async function startDraft(d) {
   Object.assign(d, { state: 'running', since: Date.now(), error: '', check: null, edited: false, id: '' });
   paintDraft();
   try {
-    const { id } = await send('sigma/draft', d.origin);
+    const { id } = await send(d.kind + '/draft', d.origin);
     if (d !== dr || d.state !== 'running') return send('sigma/draft/cancel', { id });
     d.id = id;
     for (let missed = 0; d === dr && d.state === 'running' && d.id === id;) {
@@ -664,7 +674,7 @@ async function check(d, origin, paint) {
   d.check = null;
   paint();
   try {
-    const c = await answer(await fetch('/api/sigma/check', { method: 'POST', signal, body: JSON.stringify({ ...origin, source: d.text, from, to }) }));
+    const c = await answer(await fetch('/api/' + (d.kind || 'sigma') + '/check', { method: 'POST', signal, body: JSON.stringify({ ...origin, source: d.text, from, to }) }));
     if (signal.aborted) return;
     d.check = { ...c, from, to };
   } catch (e) { if (e.name === 'AbortError') return; d.check = { failed: e.message }; }
@@ -672,7 +682,7 @@ async function check(d, origin, paint) {
 }
 const checkDraft = d => check(d, d.origin, paintCheck);
 const editor = (d, paint, recheck) => {
-  const area = h('textarea', { class: 'mono', spellcheck: 'false', 'aria-label': 'Rule, in YAML format', rows: Math.min(Math.max(d.text.split('\n').length + 1, 14), 34), value: d.text, oninput: () => {
+  const area = h('textarea', { class: 'mono', spellcheck: 'false', 'aria-label': d.kind === 'protect' ? 'Program, in C' : 'Rule, in YAML format', rows: Math.min(Math.max(d.text.split('\n').length + 1, 14), 34), value: d.text, oninput: () => {
     d.text = area.value; d.edited = true; d.check = null; d.ctl?.abort(); d.saveError = '';
     paint();
     clearTimeout(d.typing); d.typing = setTimeout(recheck, 700);
@@ -688,32 +698,32 @@ async function saveDraft(d) {
     go({ view: 'sigma', ...clean, sh: d.origin.host, rule: id });
   } catch (e) { d.saving = false; if (e.name !== 'AbortError') d.saveError = e.message; paintCheck(); }
 }
-function download(name, text) {
-  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/yaml' })), download: (name.normalize('NFD').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 80) || 'rule') + '.yml' });
+function download(name, text, ext = '.yml') {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: ext === '.yml' ? 'application/yaml' : 'text/plain' })), download: (name.normalize('NFD').replace(/[^\w]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase().slice(0, 80) || 'rule') + ext });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 function draftDrawer() {
   const id = 'gen' + st.ph + '/' + st.proc + '/' + st.gen;
-  if ($('.drawer')?.dataset.id !== id) { showDrawer(id, 'New Sigma rule', () => go({ gen: '' }), h('div', { id: 'draft', class: 'edit' })); paintDraft(); }
+  if ($('.drawer')?.dataset.id !== id) { showDrawer(id, KINDS[st.gen[0] === 'x' ? 'protect' : 'sigma'][0], () => go({ gen: '' }), h('div', { id: 'draft', class: 'edit' })); paintDraft(); }
 }
-const draftShown = () => dr && $('#draft') && +st.ph === dr.origin.host && +st.proc === dr.origin.proc && st.gen === String(dr.origin.conn || 'p');
+const draftShown = () => dr && $('#draft') && +st.ph === dr.origin.host && +st.proc === dr.origin.proc && st.gen === draftKey(dr.origin, dr.kind);
 function paintDraft() {
   const box = $('#draft'), d = dr;
   if (!box) return;
-  const title = h('h2', {}, 'New Sigma rule');
+  const [name, what, heading] = KINDS[st.gen?.[0] === 'x' ? 'protect' : 'sigma'], title = h('h2', {}, name);
   // URL reopened after a reload: nothing is sent without a click.
   if (!draftShown() || d.state === 'idle') return box.replaceChildren(title, h('p', { class: 'muted' }, 'No draft in progress for this entry.'), h('button', { onclick: () => go({ gen: '' }) }, 'Back to details'));
   const from = [h('h3', {}, 'Source event, on ' + hostName(d.origin.host)), h('pre', { class: 'mono' }, d.lines.join('\n'))];
   if (d.state === 'running') {
     const age = h('span', { class: 'muted' }), tick = () => { age.textContent = dur(Math.floor((Date.now() - d.since) / 1000) * 1000 || 0).replace(/^0 ms$/, '0 s').replace(/\.\d/, ''); if (age.isConnected && d.state === 'running') setTimeout(tick, 1000); };
-    box.replaceChildren(title, ...from, h('p', { role: 'status' }, ai + ' is drafting the rule… ', age), h('p', { class: 'muted' }, 'This can take several minutes without a GPU. You can close this panel and come back with the same button.'),
+    box.replaceChildren(title, ...from, h('p', { role: 'status' }, ai + ' is drafting the ' + what + '… ', age), h('p', { class: 'muted' }, 'This can take several minutes without a GPU. You can close this panel and come back with the same button.'),
       h('button', { onclick: () => stopDraft(d) }, 'Cancel'));
     return tick();
   }
-  if (d.state === 'error') return box.replaceChildren(title, ...from, h('div', { class: 'warn', role: 'alert' }, 'The rule could not be drafted: ' + d.error + (/[.!?]$/.test(d.error) ? '' : '.')), h('button', { class: 'primary', onclick: () => startDraft(d) }, 'Retry'));
+  if (d.state === 'error') return box.replaceChildren(title, ...from, h('div', { class: 'warn', role: 'alert' }, 'The ' + what + ' could not be drafted: ' + d.error + (/[.!?]$/.test(d.error) ? '' : '.')), h('button', { class: 'primary', onclick: () => startDraft(d) }, 'Retry'));
   const area = editor(d, paintCheck, () => d === dr && checkDraft(d));
-  box.replaceChildren(title, h('p', { class: 'muted' }, 'Draft written by ' + ai + ', to be reviewed and corrected. Nothing has been saved yet.'), ...from, h('h3', {}, 'Rule'), area, h('div', { id: 'check', role: 'status' }));
+  box.replaceChildren(title, h('p', { class: 'muted' }, 'Draft written by ' + ai + ', to be reviewed and corrected. Nothing has been ' + (d.kind === 'protect' ? 'sent to the machine' : 'saved') + ' yet.'), ...from, h('h3', {}, heading), area, h('div', { id: 'check', role: 'status' }));
   paintCheck();
 }
 const warn = t => h('div', { class: 'warn' }, t);
@@ -735,11 +745,72 @@ function checkResult(c, host, line) {
 function paintCheck() {
   const box = $('#check'), d = dr;
   if (!box || !draftShown() || d.state !== 'ready') return;
+  if (d.kind === 'protect') return paintProtect(box, d);
   const c = d.check, { out, valid } = checkResult(c, d.origin.host, true), sure = valid && c.match && c.support !== 'none';
   box.replaceChildren(...out, ...(d.saveError ? [warn('Not saved: ' + d.saveError)] : []),
     h('div', { class: 'act' }, h('button', { class: sure && 'primary', disabled: !valid || d.saving, onclick: () => saveDraft(d) }, valid && !sure ? 'Save anyway' : 'Save rule'), ' ',
       h('button', { onclick: () => download(draftTitle(d.text), d.text) }, 'Download (.yml)'), ' ',
       h('button', { disabled: d.saving, onclick: () => (!d.edited || confirm('Replace the draft and your corrections?')) && startDraft(d) }, 'Generate again')));
+}
+// ---- eBPF protections ----
+const LIVES = [[60, '1 hour'], [1440, '24 hours'], [10080, '7 days'], [0, 'Permanent']];
+// Why a machine would not apply a protection; empty: it would.
+const noProtect = x => !x?.protect ? 'The agent on this machine cannot apply protections yet: upgrade it.'
+  : x.protect === 'none' ? 'The kernel of this machine cannot apply protections: the BPF LSM is not enabled.'
+    : x.protect === 'off' ? 'This machine does not accept protections: set BN_PROTECT=1 in its /etc/boitenoire/agent.conf, then restart bn-agent.' : '';
+function paintProtect(box, d) {
+  const c = d.check, x = hostById(d.origin.host), name = hostName(d.origin.host), why = noProtect(x), valid = c && !c.failed && !c.error, out = [];
+  if (!c) out.push(h('p', { class: 'muted' }, 'Compiling…'));
+  else if (c.failed) out.push(warn('The check failed: ' + c.failed));
+  else if (c.error) out.push(warn('This program cannot be used:'), h('pre', { class: 'mono' }, c.error));
+  else {
+    out.push(h('p', {}, '✓ It compiles. It can refuse: ' + c.blocks.join(', ') + '.'));
+    if (!c.match) out.push(warn('It does not seem to block the source event.'));
+    const used = c.uses.filter(u => u.launches || u.accesses);
+    if (used.length) out.push(h('p', {}, 'What it names was used on ' + name + ', from ' + stamp(c.from) + ' to ' + stamp(c.to) + ':'),
+      h('ul', { class: 'mono' }, used.map(u => h('li', {}, u.path + ': ' + [u.launches && plural(u.launches, 'launch', 'launches'), u.accesses && plural(u.accesses, 'file access', 'file accesses')].filter(Boolean).join(', ')))));
+  }
+  if (why) out.push(warn(why));
+  if (d.saveError) out.push(warn('Not applied: ' + d.saveError));
+  box.replaceChildren(...out, h('div', { class: 'act' },
+    h('label', {}, 'Duration ', h('select', { onchange: e => { d.minutes = +e.target.value; } }, LIVES.map(([m, n]) => h('option', { value: m, selected: m === d.minutes }, n)))), ' ',
+    h('button', { class: 'primary', disabled: !valid || !!why || d.saving, onclick: () => applyProtection(d) }, 'Apply on ' + name), ' ',
+    h('button', { onclick: () => download(draftTitle(d.text), d.text, '.c') }, 'Download (.c)'), ' ',
+    h('button', { disabled: d.saving, onclick: () => (!d.edited || confirm('Replace the draft and your corrections?')) && startDraft(d) }, 'Generate again')));
+}
+async function applyProtection(d) {
+  d.saving = true; d.saveError = '';
+  paintCheck();
+  try {
+    await send('protect/apply', { ...d.origin, source: d.text, minutes: d.minutes });
+    if (d === dr) dr = null;
+    go({ view: 'machine', id: d.origin.host, ...clean, tab: 'protect' });
+  } catch (e) { d.saving = false; if (e.name !== 'AbortError') d.saveError = e.message; paintCheck(); }
+}
+const STATES = { waiting: ['Waiting for the agent', 'muted'], active: ['Active', 'good'], error: ['Refused by the machine', 'bad'], removing: ['Being removed', 'muted'], removed: ['Removed', 'muted'], expired: ['Expired', 'muted'] };
+const openProtections = new Set();
+async function protectionsList(host, signal) {
+  const l = await api('protections', { host }, signal), x = hostById(host), why = noProtect(x), now = Date.now() + skewNow;
+  const over = p => p.state === 'removed' || p.state === 'expired';
+  soon = online(x) && !why && l.some(p => p.state === 'waiting' || p.state === 'removing');
+  const state = p => !over(p) && p.state !== 'waiting' && why ? h('span', { class: 'muted' }, 'Not in force')
+    : p.state === 'active' && !online(x) ? h('span', { class: 'muted' }, 'Unknown, the machine is silent') : h('span', { class: STATES[p.state][1] }, STATES[p.state][0]);
+  const remove = async p => {
+    if (!confirm('Remove “' + p.title + '” from ' + x.label + '?')) return;
+    try { await send('protect/remove', { id: p.id }); render(); } catch (e) { if (e.name !== 'AbortError') alert('Not removed: ' + e.message); }
+  };
+  const row = p => {
+    const code = h('tr', { hidden: !openProtections.has(p.id) }, h('td', { colspan: 7 }, h('pre', { class: 'mono code' }, p.source)));
+    const show = h('button', { 'aria-expanded': String(!code.hidden), onclick: () => { code.hidden = !code.hidden; openProtections[code.hidden ? 'delete' : 'add'](p.id); show.setAttribute('aria-expanded', String(!code.hidden)); } }, 'Code');
+    return [h('tr', {}, h('td', { class: 'rule' }, p.title, p.error && h('div', { class: 'bad' }, cutText(p.error, 400))), h('td', { class: 'nw' }, state(p)), h('td', { class: 'num' }, num(p.blocked)), h('td', { class: 'nw' }, p.last ? when(p.last) : ''), h('td', { class: 'nw' }, when(p.created)),
+      h('td', { class: 'nw' }, over(p) ? when(p.ended || p.expires) : p.state === 'removing' ? '' : p.expires ? 'in ' + dur(Math.max(0, p.expires - now)) : 'never'),
+      h('td', { class: 'nw' }, show, ' ', h('button', { onclick: () => go({ ph: host, proc: p.proc, gen: '' }) }, 'Source event'), ' ', !over(p) && p.state !== 'removing' && h('button', { onclick: () => remove(p) }, 'Remove'))), code];
+  };
+  const table = (l, end) => h('div', { class: 'scroll' }, h('table', {}, h('tr', {}, ['Protection', 'State', '#Refused', 'Last refusal', 'Created', end, ''].map(c => h('th', { class: c[0] === '#' && 'num' }, c.replace('#', '')))), l.map(row)));
+  const live = l.filter(p => !over(p)), past = l.filter(over);
+  return h('div', {}, why && warn(why),
+    live.length ? table(live, 'Expires') : h('div', { class: 'empty' }, 'No eBPF protection on this machine.' + (ai && !why ? ' To create one, open a process and click “Generate an eBPF protection”, or “Block” next to a connection or a file.' : '')),
+    past.length > 0 && [h('h3', {}, 'Past protections'), table(past, 'Ended')]);
 }
 const cutText = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
 

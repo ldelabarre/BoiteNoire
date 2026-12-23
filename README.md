@@ -24,6 +24,7 @@ machine C ─ bn-agent ─┘
 - [Put a name on external addresses](#dns-names) using DNS.
 - [Spot suspicious behaviour](#detection-with-sigma) with Sigma rules.
 - [Have a local AI draft a rule](#ai-rule-drafting) from a suspicious event.
+- [Block an attack in the kernel](#ebpf-protections) from the event that revealed it, and undo it just as easily.
 
 To try it, go to [Installation](#installation). The agent and the server can run on the same machine.
 
@@ -76,6 +77,10 @@ Import [Sigma](https://sigmahq.io) rules, your own or the community's, and run t
 ![A draft Sigma rule, checked and ready to be corrected or saved](docs/screenshots/ai-rule.png)
 
 From the details of a process or of one of its connections, a button asks your own model, served by llama.cpp, for a Sigma rule. The server checks that the rule matches the source event and counts what else it matches; you correct it, then save it. Without a configured model, the button is not displayed. See [the settings and the limitations](#having-an-ai-draft-a-rule).
+
+### Blocking with eBPF
+
+From the details of a process, of one of its connections or of a file access, a button asks the same model for an eBPF protection: a small program that makes the kernel of the machine refuse this operation from now on. You review it, then apply it for an hour, a day, a week or for good. The "Protections" tab of the machine shows what is in force, what it refused, and removes it. See [the settings and the limitations](#ebpf-protections).
 
 ## What is collected
 
@@ -277,6 +282,60 @@ Good to know:
 - **Duration**: a few seconds with a GPU, several minutes without. One draft at a time: starting another one stops the previous one. Provide at least 8,192 tokens of context (`llama-server -c 8192`).
 - A plain `fork`, with no program of its own, cannot be used as a starting point: Sigma rules only see launches.
 
+## eBPF protections
+
+A protection is a small eBPF program, attached to the security hooks of the kernel (LSM). It can refuse a program launch, the opening of a file, an outbound connection or an inbound TCP connection. Nobody is forced to accept them: each machine decides.
+
+**On the server**, configure [the model](#having-an-ai-draft-a-rule), and install the compiler:
+
+```sh
+sudo apt install clang libbpf-dev
+```
+
+**On each machine** that accepts protections, add to `/etc/boitenoire/agent.conf`, then restart `bn-agent`:
+
+```sh
+BN_PROTECT=1
+```
+
+Its kernel must have the BPF LSM: `cat /sys/kernel/security/lsm` must list `bpf`. Otherwise, add `bpf` to the `lsm=` kernel parameter and reboot. The agent does not need the compiler.
+
+1. Open the details of a process and click "Generate an eBPF protection", or "Block" next to one of its connections or files.
+2. Review the program and correct it. On every change, the server compiles it, and says how often what it names was used on the machine during the displayed time range: what is used a lot is risky to block.
+3. Choose a duration, one hour by default, and click "Apply". The agent picks the protection up within a few seconds.
+4. The "Protections" tab of the machine shows its state, the number of refusals and its code. "Remove" lifts it within a few seconds.
+
+The program only says what to refuse; [`protect.bpf.h`](internal/protect/protect.bpf.h) provides the rest:
+
+```c
+BLOCK_EXEC(program)
+{
+	// A shell launched by the web server.
+	if (path_is(program, "/usr/bin/dash") && current_is("/usr/sbin/nginx"))
+		return DENY;
+	return ALLOW;
+}
+```
+
+| | |
+|---|---|
+| `BLOCK_EXEC(program)`, `BLOCK_OPEN(file)` | `path_is`, `path_under` (a directory, ending with `/`), `name_is`, `for_writing` |
+| `BLOCK_CONNECT(remote)`, `BLOCK_ACCEPT(remote)` | `remote_is(remote, IP4(192, 0, 2, 7))`, `IP6(…)`, `remote_port`, `local_port` |
+| all but `BLOCK_ACCEPT` | `current_is`, `current_under`: the program that acts, or that launches another; `uid()` |
+
+Good to know:
+
+- **Always review.** A protection that is too broad can make a machine unusable: blocking a shell for everyone, for instance. Keep the default duration until you are sure.
+- **If a machine no longer responds properly**, remove the protection from the interface: the agent and PID 1 are never blocked. Stopping `bn-agent`, or rebooting without it, also lifts everything.
+- **Protections live with the agent.** They disappear when it stops, and come back when it restarts, even if the server is unreachable, unless they have expired. Setting `BN_PROTECT=0` forgets them.
+- **What is already running continues**: a program already launched, a file already open, a connection already established.
+- **It is a targeted response, not a wall.** A program copied elsewhere has another path, an attacker can change address, and `root` can stop the agent.
+- Paths are compared after resolving symbolic links: `/usr/bin/dash`, not `/bin/sh`. In a container, the path is the one the container sees.
+- For a script, `path_is` sees the script, then its interpreter.
+- Deletions and renames of files, and inbound UDP, cannot be blocked.
+- An operation that is refused is counted in the "Protections" tab. It does not appear in the lists of programs and files.
+- Ended protections remain listed until the end of the retention period.
+
 ## Uninstalling
 
 ### Agent
@@ -291,7 +350,7 @@ sudo rmdir --ignore-fail-on-non-empty /etc/boitenoire
 sudo systemctl daemon-reload
 ```
 
-The eBPF probes go away with the program; there is no need to reboot.
+The eBPF probes and protections go away with the program; there is no need to reboot.
 
 What the machine has already sent stays on the server and is deleted at the end of the retention period. To remove the machine from the interface and delete its data immediately, run on the server:
 
@@ -322,7 +381,7 @@ If the agent and the server are on the same machine, each part only removes its 
 
 ## Kernels
 
-The agent requires Linux 5.8 or later with BTF, which should cover Debian 11, Ubuntu 22.04, RHEL 9 and their successors. It has been tested on Ubuntu 26.04 (7.0), 24.04 (6.8) and 22.04 (5.15); file collection, on 7.0 and 5.15. RHEL 8 (4.18) is not supported.
+The agent requires Linux 5.8 or later with BTF, which should cover Debian 11, Ubuntu 22.04, RHEL 9 and their successors. It has been tested on Ubuntu 26.04 (7.0), 24.04 (6.8) and 22.04 (5.15); file collection, on 7.0 and 5.15; [protections](#ebpf-protections), on 7.0 only. RHEL 8 (4.18) is not supported.
 
 Some stripped-down kernels, such as Ubuntu's `linux-kvm`, lack ftrace. The agent works on them, without UDP or the program of inbound connections; the interface says so on the machine page.
 
@@ -335,7 +394,8 @@ Some stripped-down kernels, such as Ubuntu's `linux-kvm`, lack ftrace. The agent
 ## Security
 
 - Agents require the certificate whose fingerprint they hold and refuse plain HTTP except to the local machine.
-- A token only allows sending, and is bound to the first machine that uses it.
+- A token only allows sending, and fetching the protections of its own machine. It is bound to the first machine that uses it.
+- The server gives no orders to a machine, except the eBPF protections if the machine accepts them (`BN_PROTECT=1`). Whoever controls the server, or its password, can then block programs, files and connections there, but not run anything: the agent only loads programs attached to these hooks, limited to the few functions they need to recognise an operation.
 - The interface has a single password, with no separate accounts.
 - `root` on a machine can stop its agent: this is not a tamper-proof audit system.
 
@@ -350,10 +410,11 @@ Some stripped-down kernels, such as Ubuntu's `linux-kvm`, lack ftrace. The agent
 
 ```
 internal/probe    eBPF probes (probe.bpf.c) and their loader
+internal/protect  eBPF protections: frame (protect.bpf.h), compilation, checks, loading
 internal/agent    tracking of processes, connections and files, on-disk spool, masking
 internal/proto    batch format
 internal/sigma    parsing and evaluation of Sigma rules
 internal/server   storage, queries, HTTP, interface (web/, with no dependencies or build step)
 ```
 
-`make test` runs the tests. After changing `probe.bpf.c`, `make generate` rebuilds the probes (it requires `clang`, `llvm` and `libbpf-dev`); the compiled objects are in the repository.
+`make test` runs the tests. Those that load protections into the kernel need `root`: `sudo go test ./internal/protect` (preferably in a virtual machine). After changing `probe.bpf.c`, `make generate` rebuilds the probes (it requires `clang`, `llvm` and `libbpf-dev`); the compiled objects are in the repository.
